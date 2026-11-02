@@ -78,6 +78,14 @@ struct ProviderKeyHandle
     ::score::crypto::AlgorithmDescriptor algorithm{};
     std::size_t key_size{0U};
     KeyMaterialKind material_kind{KeyMaterialKind::kUnspecified};
+
+    /// Catalog row of the only operation this key may serve, e.g. AES-256-CBC.
+    /// std::nullopt means any algorithm the key fits.
+    ///
+    /// Policy owned by the daemon, not by the provider: providers leave it
+    /// empty and KeyManagementService::PeekKeyHandle() fills it in from the
+    /// key's registry entry or slot configuration.
+    std::optional<::score::crypto::AlgorithmDescriptor> permitted_algorithm{};
 };
 
 // ---------------------------------------------------------------------------
@@ -96,6 +104,9 @@ struct KeyGenerationRequest
     /// @brief Operations the public key is permitted to perform (asymmetric only).
     /// Use kExport bit to control public key exportability.
     std::optional<score::crypto::KeyOperationPermission> public_key_permissions{std::nullopt};
+    /// @brief Catalog row of the only operation the key may serve; std::nullopt means any.
+    /// Enforced by the daemon, so providers may ignore it.
+    std::optional<::score::crypto::AlgorithmDescriptor> permitted_algorithm{};
     score::crypto::ExtendedParameters provider_properties{};
 };
 

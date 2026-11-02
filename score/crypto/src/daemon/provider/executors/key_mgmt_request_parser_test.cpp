@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <string_view>
+#include <variant>
 
 namespace score::crypto::daemon::provider::crypto_executor::key_mgmt_request_parser
 {
@@ -58,6 +59,55 @@ TEST_F(KeyMgmtRequestParserTest, GenerationPreservesPrivatePermissionsWhenPublic
     EXPECT_FALSE(result.value().public_key_permissions.has_value());
 }
 
+TEST_F(KeyMgmtRequestParserTest, GenerationReadsPinWithoutPublicPermissions)
+{
+    const auto result = BuildGenerationRequest({kAlgorithm, kSign, std::string_view{kAlgorithm}});
+
+    ASSERT_TRUE(result.has_value());
+    EXPECT_FALSE(result.value().public_key_permissions.has_value());
+    ASSERT_TRUE(result.value().permitted_algorithm.has_value());
+    EXPECT_EQ(result.value().permitted_algorithm->name, kAlgorithm);
+}
+
+TEST_F(KeyMgmtRequestParserTest, GenerationReadsPinAfterPublicPermissions)
+{
+    const auto result = BuildGenerationRequest({kAlgorithm, kSign, kSign, std::string_view{kAlgorithm}});
+
+    ASSERT_TRUE(result.has_value());
+    ASSERT_TRUE(result.value().public_key_permissions.has_value());
+    ASSERT_TRUE(result.value().permitted_algorithm.has_value());
+    EXPECT_EQ(result.value().permitted_algorithm->name, kAlgorithm);
+}
+
+TEST_F(KeyMgmtRequestParserTest, GenerationRejectsPinOutsideTheCatalog)
+{
+    const auto result = BuildGenerationRequest({kAlgorithm, kSign, std::string_view{"16"}});
+
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), Error::kUnsupportedAlgorithm);
+}
+
+TEST_F(KeyMgmtRequestParserTest, GenerationRejectsPinOfWrongType)
+{
+    const auto result = BuildGenerationRequest({kAlgorithm, kSign, kSign, kSign});
+
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), Error::kInvalidArgument);
+}
+
+TEST_F(KeyMgmtRequestParserTest, GenerationRejectsParametersAfterPin)
+{
+    const std::string_view pin{kAlgorithm};
+
+    const auto after_index2_pin = BuildGenerationRequest({kAlgorithm, kSign, pin, kSign});
+    ASSERT_FALSE(after_index2_pin.has_value());
+    EXPECT_EQ(after_index2_pin.error(), Error::kInvalidArgument);
+
+    const auto after_index3_pin = BuildGenerationRequest({kAlgorithm, kSign, kSign, pin, kSign});
+    ASSERT_FALSE(after_index3_pin.has_value());
+    EXPECT_EQ(after_index3_pin.error(), Error::kInvalidArgument);
+}
+
 TEST_F(KeyMgmtRequestParserTest, ImportRejectsUnknownFormat)
 {
     constexpr std::uint32_t kUnknownFormat{0xFFFFFFFFU};
@@ -82,6 +132,10 @@ TEST_P(InvalidPermissionsTest, GenerationRejectsInvalidPrivatePermissions)
 
 TEST_P(InvalidPermissionsTest, GenerationRejectsInvalidPublicPermissions)
 {
+    if (std::holds_alternative<std::string_view>(GetParam()))
+    {
+        GTEST_SKIP() << "A string at index 2 is the permitted algorithm (GenerationReadsPinWithoutPublicPermissions)";
+    }
     const auto result = BuildGenerationRequest({kAlgorithm, kSign, GetParam()});
 
     ASSERT_FALSE(result.has_value());

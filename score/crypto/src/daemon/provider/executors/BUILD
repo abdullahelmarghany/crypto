@@ -31,6 +31,7 @@ cc_library(
         "//score/crypto/src/common:common_types",
         "//score/crypto/src/daemon/common",
         "//score/crypto/src/daemon/common:algorithm_catalog",
+        "//score/crypto/src/daemon/common:key_compatibility",
         "//score/crypto/src/daemon/key_management",
         "//score/crypto/src/daemon/common/context:handler_headers",
         "//score/crypto/src/daemon/provider/exports:key_exporter",

@@ -586,7 +586,7 @@ Expected<common::ResponseParameters, Error> KeyManagementExecutor::HandleDecapsu
 // Parameter layout:
 //   request[0] = algorithm (string_view)
 //   request[1] = permissions (uint32_t)
-//   request[2] = format (uint32_t)
+//   request[2] = format (uint32_t, operations::EncodeFormat())
 //   request[3] = key material (InputBytes)
 // ---------------------------------------------------------------------------
 

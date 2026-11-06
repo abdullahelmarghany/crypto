@@ -118,6 +118,31 @@ TEST(PqcProviderKeyManagementTest, CopiesExportsAndReleasesPublicKey)
 // Imported public-key permissions
 // ---------------------------------------------------------------------------
 
+TEST(PqcProviderKeyManagementTest, NativeFormatImportsRawPublicKeys)
+{
+    PqcProviderKeyFactory factory{common::ProviderId{7U}};
+    for (const auto& [algorithm, size] : {std::pair<std::string_view, std::size_t>{"ML-KEM-768", 1184U},
+                                          std::pair<std::string_view, std::size_t>{"ML-DSA-44", 1312U}})
+    {
+        const std::vector<std::uint8_t> key(size, 0xA5U);
+        key_management::KeyImportRequest request{};
+        request.algorithm = *::score::crypto::GetAlgorithmDescriptor(algorithm);
+        request.key_data = key.data();
+        request.key_data_size = key.size();
+
+        // No format names the native encoding, which is raw for PQC public keys.
+        EXPECT_TRUE(factory.ImportKey(request).has_value()) << algorithm;
+
+        for (const auto format : {score::crypto::FormatType::kDer, score::crypto::FormatType::kPem})
+        {
+            request.format = format;
+            auto rejected = factory.ImportKey(request);
+            ASSERT_FALSE(rejected.has_value()) << algorithm;
+            EXPECT_EQ(rejected.error(), common::DaemonErrorCode::kInvalidArgument) << algorithm;
+        }
+    }
+}
+
 score::crypto::Expected<key_management::IKeyHandler::Sptr, common::DaemonErrorCode> ImportPublicKey(
     PqcProviderKeyFactory& factory,
     const std::vector<std::uint8_t>& public_key,
@@ -267,6 +292,20 @@ class PqcProviderKeyExportTest : public ::testing::Test
     std::unique_ptr<provider::crypto_executor::KeyManagementExecutor> key_executor;
     std::vector<std::uint8_t> export_output = std::vector<std::uint8_t>(1312U);
 };
+
+TEST_F(PqcProviderKeyExportTest, NativeWireFormatImportsRawPublicKey)
+{
+    const std::vector<std::uint8_t> public_key(1184U, 0xA5U);
+    common::RequestParameters request{std::string_view{"ML-KEM-768"},
+                                      static_cast<std::uint32_t>(Permission::kAgree),
+                                      key_management::operations::kFormatNative,
+                                      score::cpp::span<const std::uint8_t>{public_key.data(), public_key.size()}};
+
+    auto imported = key_executor->Execute(
+        context, {common::actors::OP_ACTOR_KEY_MANAGEMENT, key_management::operations::KEY_IMPORT}, request);
+
+    EXPECT_TRUE(imported.has_value());
+}
 
 TEST_F(PqcProviderKeyExportTest, ImportedPublicPermissionsGovernExportAndExportSize)
 {

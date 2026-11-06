@@ -113,7 +113,8 @@ Expected<key_management::IKeyHandler::Sptr, common::DaemonErrorCode> PqcProvider
     const key_management::KeyImportRequest& r)
 {
     auto info = common::LookupPqcAlgorithm(r.algorithm);
-    if (r.format != score::crypto::FormatType::kRaw || !info ||
+    // No format means the native encoding, which is raw for PQC public keys.
+    if ((r.format.has_value() && (r.format.value() != score::crypto::FormatType::kRaw)) || !info ||
         ((info->kind != common::PqcAlgorithmKind::kSignature) && (info->kind != common::PqcAlgorithmKind::kKem)) ||
         !r.key_data || (r.key_data_size != info->encoded_public_key_size_bytes))
     {

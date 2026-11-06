@@ -408,7 +408,7 @@ score::Result<CryptoResourceGuard> KeyManagementContextImpl::ImportKey(const Imp
     builder.operation({actors::OP_ACTOR_KEY_MANAGEMENT, keymgmt_ops::KEY_IMPORT})
         .with_in_string(params.algorithm)
         .with_in_val_uint32(static_cast<std::uint32_t>(params.permissions))
-        .with_in_val_uint32(static_cast<std::uint32_t>(params.format));
+        .with_in_val_uint32(keymgmt_ops::EncodeFormat(params.format));
     m_transcoder->AppendInputBuffer(builder, acquired.value());
     auto operation = builder.build();
     if (!operation.has_value())

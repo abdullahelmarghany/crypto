@@ -30,6 +30,8 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -63,6 +65,28 @@ class FakeConnection final : public api::control_plane::IConnection
 
     Expected<proto::ControlResponse, CryptoErrorCode> SendRequest(proto::ControlRequest& request) override
     {
+        ++untimed_requests;
+        return Answer(request);
+    }
+
+    Expected<proto::ControlResponse, CryptoErrorCode> SendRequest(proto::ControlRequest& request,
+                                                                  std::chrono::milliseconds /*timeout*/) override
+    {
+        return Answer(request);
+    }
+
+    proto::DataNodeId GetConnectionNodeId() const override
+    {
+        return 0U;
+    }
+
+    std::deque<Reply> replies;
+    Reply default_reply{};
+    std::size_t untimed_requests{0U};  ///< requests sent without the context's timeout
+
+  private:
+    Expected<proto::ControlResponse, CryptoErrorCode> Answer(const proto::ControlRequest& request)
+    {
         Reply reply = default_reply;
         if (!replies.empty())
         {
@@ -82,20 +106,6 @@ class FakeConnection final : public api::control_plane::IConnection
         }
         return response;
     }
-
-    Expected<proto::ControlResponse, CryptoErrorCode> SendRequest(proto::ControlRequest& request,
-                                                                  std::chrono::milliseconds /*timeout*/) override
-    {
-        return SendRequest(request);
-    }
-
-    proto::DataNodeId GetConnectionNodeId() const override
-    {
-        return 0U;
-    }
-
-    std::deque<Reply> replies;
-    Reply default_reply{};
 };
 
 /// Passes data in-band without a shared-memory pool; output buffers are never
@@ -359,6 +369,14 @@ std::vector<OperationCase> AllOperations()
                           slot.type = ResourceType::kKeySlot;
                           return ErrorOf(key_mgmt.LoadKey(slot));
                       }},
+        OperationCase{"KeyManagement_GetKeySlotInfo",
+                      CryptoErrorCode::kOperationFailed,
+                      [](const auto& connection, const auto& transcoder) {
+                          KeyManagementContextImpl key_mgmt{connection, kContextId, transcoder};
+                          CryptoResourceId slot{};
+                          slot.type = ResourceType::kKeySlot;
+                          return ErrorOf(key_mgmt.GetKeySlotInfo(slot));
+                      }},
         OperationCase{"KeyManagement_ImportKey",
                       CryptoErrorCode::kOperationFailed,
                       [in](const auto& connection, const auto& transcoder) {
@@ -448,6 +466,15 @@ TEST_P(ContextErrorForwardingTest, ReturnsItsFallbackWhenResponseHasNoOperation)
 
     ASSERT_TRUE(error.has_value()) << "operation succeeded with a response missing its operation";
     EXPECT_EQ(error.value(), static_cast<score::result::ErrorCode>(GetParam().fallback));
+}
+
+TEST_P(ContextErrorForwardingTest, SendsEveryRequestWithTheContextsTimeout)
+{
+    connection_->default_reply = FakeConnection::Reply{CryptoErrorCode::kOperationTimedOut};
+
+    static_cast<void>(GetParam().call(connection_, transcoder_));
+
+    EXPECT_EQ(connection_->untimed_requests, 0U);
 }
 
 INSTANTIATE_TEST_SUITE_P(AllContexts,

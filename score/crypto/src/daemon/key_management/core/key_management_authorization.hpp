@@ -48,18 +48,22 @@ namespace score::crypto::daemon::key_management
 }
 
 /// @brief Select permissions for the material represented by a key export.
-/// Raw EC export contains only the public point and uses public-key permissions.
-/// Other encodings use the permission set for a normal key export.
+/// An asymmetric export contains only public material in every format, so it
+/// uses public-key permissions. Symmetric keys and shared secrets use
+/// permissions; the exporter refuses their plaintext material.
 [[nodiscard]] inline score::crypto::KeyOperationPermission PermissionSetForExport(
-    const ProviderKeyHandle& handle,
-    score::crypto::FormatType format) noexcept
+    const ProviderKeyHandle& handle) noexcept
 {
-    if (handle.is_asymmetric && format == score::crypto::FormatType::kRaw &&
-        handle.algorithm.key_type == score::crypto::KeyType::kEcc)
+    if (handle.material_kind == KeyMaterialKind::kPublicKey)
+    {
+        return PermissionSetForOperation(handle, score::crypto::KeyOperationPermission::kExport);
+    }
+    if (handle.is_asymmetric && handle.material_kind != KeyMaterialKind::kSymmetricKey &&
+        handle.material_kind != KeyMaterialKind::kSharedSecret)
     {
         return handle.public_key_permissions.value_or(score::crypto::KeyOperationPermission::kAll);
     }
-    return PermissionSetForOperation(handle, score::crypto::KeyOperationPermission::kExport);
+    return handle.permissions;
 }
 
 }  // namespace score::crypto::daemon::key_management

@@ -291,6 +291,53 @@ any combination not listed is rejected.
 
 PKCS#11 does not import asymmetric keys. Encrypted PEM is always rejected.
 
+.. _crypto_key_export_formats:
+
+Key export formats
+------------------
+
+``ExportKey()`` and ``GetExportKeySize()`` return public key material only.
+For a key pair or a private key they encode its public half. Private and
+secret keys leave the daemon only wrapped (``WrapKey()``); exporting a
+symmetric key or a shared secret fails with ``kKeyNotExportable``, even with
+``kExport`` granted. Export checks ``kExport`` on the public-key permissions
+and fails with ``kKeyOperationNotPermitted`` without it.
+
+.. list-table:: Export encodings per key type
+   :header-rows: 1
+   :widths: 16 12 18 18 18 18
+
+   * - Key type
+     - Provider
+     - Native (format unset)
+     - ``kRaw``
+     - ``kDer``
+     - ``kPem``
+   * - EC (P-256, P-384, P-521)
+     - OpenSSL
+     - DER
+     - uncompressed point ``0x04||X||Y``
+     - SubjectPublicKeyInfo
+     - ``PUBLIC KEY`` block
+   * - RSA, Ed25519
+     - OpenSSL
+     - DER
+     - no
+     - SubjectPublicKeyInfo
+     - ``PUBLIC KEY`` block
+   * - ML-KEM, ML-DSA
+     - PQC
+     - raw
+     - encoded public key
+     - no
+     - no
+   * - AES, HMAC, shared secrets
+     - any
+     - no
+     - no
+     - no
+     - no
+
 MAC Operation Example
 ---------------------
 

@@ -647,7 +647,7 @@ Expected<common::ResponseParameters, Error> KeyManagementExecutor::HandleImport(
 //
 // Parameter layout:
 //   request[0] = key node id (uint64_t)
-//   request[1] = format (uint32_t)
+//   request[1] = format (uint32_t, operations::EncodeFormat())
 // ---------------------------------------------------------------------------
 
 Expected<common::ResponseParameters, Error> KeyManagementExecutor::HandleGetExportKeySize(
@@ -659,13 +659,12 @@ Expected<common::ResponseParameters, Error> KeyManagementExecutor::HandleGetExpo
         return make_unexpected(Error::kInvalidArgument);
     }
     const auto* key_id = Parameter<std::uint64_t>(request, 0U);
-    const auto format = km_parse::ExtractFormatOrDefault(request, 1U);
+    const auto format = km_parse::ExtractOptionalFormat(request, 1U);
     if ((!key_id) || (*key_id == 0U) || (!format.has_value()))
     {
         return make_unexpected(Error::kInvalidArgument);
     }
-    auto entry =
-        m_service->AcquireKeyForOperation(ctx.client_id, *key_id, ctx.provider_id, Permission::kExport, format.value());
+    auto entry = m_service->AcquireKeyForOperation(ctx.client_id, *key_id, ctx.provider_id, Permission::kExport);
     if (!entry.has_value())
     {
         return make_unexpected(entry.error());
@@ -683,7 +682,7 @@ Expected<common::ResponseParameters, Error> KeyManagementExecutor::HandleGetExpo
 //
 // Parameter layout:
 //   request[0] = key node id (uint64_t)
-//   request[1] = format (uint32_t)
+//   request[1] = format (uint32_t, operations::EncodeFormat())
 //   request[2] = output buffer (mutable span, resolved by the data plane)
 // ---------------------------------------------------------------------------
 
@@ -696,7 +695,7 @@ Expected<common::ResponseParameters, Error> KeyManagementExecutor::HandleExportK
         return make_unexpected(Error::kInvalidArgument);
     }
     const auto* key_id = Parameter<std::uint64_t>(request, 0U);
-    const auto format = km_parse::ExtractFormatOrDefault(request, 1U);
+    const auto format = km_parse::ExtractOptionalFormat(request, 1U);
     const auto* output = Parameter<score::cpp::span<std::uint8_t>>(request, 2U);
     if ((!key_id) || (*key_id == 0U) || (!format.has_value()) || (!output))
     {
@@ -706,8 +705,7 @@ Expected<common::ResponseParameters, Error> KeyManagementExecutor::HandleExportK
     {
         return make_unexpected(Error::kInsufficientBufferSize);
     }
-    auto entry =
-        m_service->AcquireKeyForOperation(ctx.client_id, *key_id, ctx.provider_id, Permission::kExport, format.value());
+    auto entry = m_service->AcquireKeyForOperation(ctx.client_id, *key_id, ctx.provider_id, Permission::kExport);
     if (!entry.has_value())
     {
         return make_unexpected(entry.error());

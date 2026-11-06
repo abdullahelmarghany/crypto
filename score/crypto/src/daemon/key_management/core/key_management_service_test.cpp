@@ -306,8 +306,7 @@ TEST(KeyManagementAuthorizationTest, PublicKeyGrantDoesNotAllowSigning)
                                               Permission::kSign));
     EXPECT_TRUE(score::crypto::HasPermission(km::PermissionSetForOperation(handle, Permission::kVerify),
                                              Permission::kVerify));
-    EXPECT_FALSE(score::crypto::HasPermission(km::PermissionSetForExport(handle, score::crypto::FormatType::kDer),
-                                              Permission::kExport));
+    EXPECT_FALSE(score::crypto::HasPermission(km::PermissionSetForExport(handle), Permission::kExport));
 }
 
 TEST_F(BindAndAuthorizeTest, AbsentPermissionIsRefusedBeforeTheKeyIsLoaded)

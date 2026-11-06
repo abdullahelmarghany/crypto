@@ -17,12 +17,14 @@
 #include "score/crypto/src/daemon/key_management/interfaces/i_key_factory.hpp"
 
 #include <memory>
+#include <optional>
 
 namespace score::crypto::daemon::provider
 {
 
 /// Provider export policy used by the generic key-management executor.
 /// The caller retains the owning KeyEntry and checks access and permissions.
+/// std::nullopt selects the provider's native format.
 class IKeyExporter
 {
   public:
@@ -30,19 +32,23 @@ class IKeyExporter
 
     [[nodiscard]] virtual Expected<key_management::SecureKeyBytes, common::DaemonErrorCode> ExportKey(
         const key_management::IKeyHandler& key,
-        score::crypto::FormatType format) const = 0;
+        std::optional<score::crypto::FormatType> format) const = 0;
 
     [[nodiscard]] virtual Expected<std::size_t, common::DaemonErrorCode> GetExportKeySize(
         const key_management::IKeyHandler& key,
-        score::crypto::FormatType format) const = 0;
+        std::optional<score::crypto::FormatType> format) const = 0;
 };
 
 /// Adapts existing key handlers and handle-based provider factories.
 ///
+/// Only public material is exported: symmetric keys and shared secrets are
+/// refused with kKeyNotExportable before any provider is called.
 /// RAW material is exported by the handler when supported. Otherwise the
 /// provider's existing formatted export is used, which may export public
 /// material even when the handler refuses raw private-key material.
-/// Other formats always use the provider factory. No key family is hardcoded.
+/// DER and PEM always use the provider factory. The native format uses the
+/// factory and falls back to the handler when the factory does not support
+/// export. No key family is hardcoded.
 class KeyExporter final : public IKeyExporter
 {
   public:
@@ -50,11 +56,11 @@ class KeyExporter final : public IKeyExporter
 
     [[nodiscard]] Expected<key_management::SecureKeyBytes, common::DaemonErrorCode> ExportKey(
         const key_management::IKeyHandler& key,
-        score::crypto::FormatType format) const override;
+        std::optional<score::crypto::FormatType> format) const override;
 
     [[nodiscard]] Expected<std::size_t, common::DaemonErrorCode> GetExportKeySize(
         const key_management::IKeyHandler& key,
-        score::crypto::FormatType format) const override;
+        std::optional<score::crypto::FormatType> format) const override;
 
   private:
     std::shared_ptr<key_management::IKeyFactory> m_factory;

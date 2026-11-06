@@ -426,7 +426,8 @@ score::Result<CryptoResourceGuard> KeyManagementContextImpl::ImportKey(const Imp
     return MakeResourceGuard(reply.value().parameters, 0U, ResourceType::kKey);
 }
 
-score::Result<std::size_t> KeyManagementContextImpl::GetExportKeySize(const CryptoResourceId& key, FormatType format)
+score::Result<std::size_t> KeyManagementContextImpl::GetExportKeySize(const CryptoResourceId& key,
+                                                                      std::optional<FormatType> format)
 {
     if (key.id == kInvalidCryptoResourceId)
     {
@@ -437,7 +438,7 @@ score::Result<std::size_t> KeyManagementContextImpl::GetExportKeySize(const Cryp
             .forDataNodeId(m_context_id)
             .operation({actors::OP_ACTOR_KEY_MANAGEMENT, keymgmt_ops::KEY_GET_EXPORT_SIZE})
             .with_in_val_uint64(key.id)
-            .with_in_val_uint32(static_cast<std::uint32_t>(format))
+            .with_in_val_uint32(keymgmt_ops::EncodeFormat(format))
             .build(),
         1U);
     if (!reply.has_value())
@@ -454,7 +455,7 @@ score::Result<std::size_t> KeyManagementContextImpl::GetExportKeySize(const Cryp
 
 score::Result<std::size_t> KeyManagementContextImpl::ExportKey(const CryptoResourceId& key,
                                                                 score::cpp::span<uint8_t> output,
-                                                                FormatType format)
+                                                                std::optional<FormatType> format)
 {
     if (key.id == kInvalidCryptoResourceId || output.data() == nullptr)
     {
@@ -472,7 +473,7 @@ score::Result<std::size_t> KeyManagementContextImpl::ExportKey(const CryptoResou
     proto::OperationRequestBuilder builder;
     builder.operation({actors::OP_ACTOR_KEY_MANAGEMENT, keymgmt_ops::KEY_EXPORT})
         .with_in_val_uint64(key.id)
-        .with_in_val_uint32(static_cast<std::uint32_t>(format));
+        .with_in_val_uint32(keymgmt_ops::EncodeFormat(format));
     m_transcoder->AppendOutputBuffer(builder, acquired.value());
     auto operation = builder.build();
     if (!operation.has_value())

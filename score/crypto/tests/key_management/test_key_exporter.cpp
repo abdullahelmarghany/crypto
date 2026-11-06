@@ -33,6 +33,13 @@ using Error = score::crypto::daemon::common::DaemonErrorCode;
 using Format = score::crypto::FormatType;
 using Permission = score::crypto::KeyOperationPermission;
 
+km::ProviderKeyHandle MakeAsymmetricHandle()
+{
+    km::ProviderKeyHandle handle{};
+    handle.is_asymmetric = true;
+    return handle;
+}
+
 class ExportTestKey final : public km::IKeyHandler
 {
   public:
@@ -63,7 +70,7 @@ class ExportTestKey final : public km::IKeyHandler
         return result;
     }
 
-    km::ProviderKeyHandle handle{};
+    km::ProviderKeyHandle handle{MakeAsymmetricHandle()};
     const std::vector<std::uint8_t> raw_bytes{0x01U, 0x02U, 0x03U};
     std::optional<Error> export_error;
     mutable std::size_t export_calls{0U};
@@ -73,7 +80,7 @@ class ExportTestFactory final : public km::IKeyFactory
 {
   public:
     score::crypto::Expected<km::SecureKeyBytes, Error> ExportKey(const km::ProviderKeyHandle& handle,
-                                                                 Format format) override
+                                                                 std::optional<Format> format) override
     {
         ++export_calls;
         last_handle = &handle;
@@ -88,7 +95,7 @@ class ExportTestFactory final : public km::IKeyFactory
     }
 
     score::crypto::Expected<std::size_t, Error> GetExportKeySize(const km::ProviderKeyHandle& handle,
-                                                                 Format format) override
+                                                                 std::optional<Format> format) override
     {
         ++size_calls;
         last_handle = &handle;
@@ -106,7 +113,7 @@ class ExportTestFactory final : public km::IKeyFactory
     std::size_t export_calls{0U};
     std::size_t size_calls{0U};
     const km::ProviderKeyHandle* last_handle{nullptr};
-    Format last_format{Format::kRaw};
+    std::optional<Format> last_format{Format::kRaw};
 };
 
 TEST(KeyExporterTest, RawHandlerSuccessDoesNotCallFormattedFactory)
@@ -245,7 +252,80 @@ TEST(KeyExporterTest, UnsupportedNonRawFormatsDoNotFallBackToRawBytes)
     EXPECT_EQ(key.export_calls, 0U);
 }
 
-TEST(KeyExporterTest, ExistingOpenSslSymmetricHandlerReproducesImportedBytes)
+TEST(KeyExporterTest, NativeFormatUsesFactoryBeforeHandler)
+{
+    ExportTestKey key;
+    auto factory = std::make_shared<ExportTestFactory>();
+    factory->export_error.reset();
+    factory->size_error.reset();
+    provider::KeyExporter exporter{factory};
+
+    auto exported = exporter.ExportKey(key, std::nullopt);
+    auto size = exporter.GetExportKeySize(key, std::nullopt);
+
+    ASSERT_TRUE(exported.has_value());
+    EXPECT_EQ(exported.value().bytes, factory->encoded_bytes);
+    ASSERT_TRUE(size.has_value());
+    EXPECT_EQ(size.value(), factory->encoded_bytes.size());
+    EXPECT_FALSE(factory->last_format.has_value());
+    EXPECT_EQ(key.export_calls, 0U);
+}
+
+TEST(KeyExporterTest, NativeFormatFallsBackToHandlerWhenFactoryCannotExport)
+{
+    ExportTestKey key;
+    provider::KeyExporter exporter{std::make_shared<km::IKeyFactory>()};
+
+    auto exported = exporter.ExportKey(key, std::nullopt);
+    auto size = exporter.GetExportKeySize(key, std::nullopt);
+
+    ASSERT_TRUE(exported.has_value());
+    EXPECT_EQ(exported.value().bytes, key.raw_bytes);
+    ASSERT_TRUE(size.has_value());
+    EXPECT_EQ(size.value(), key.raw_bytes.size());
+}
+
+TEST(KeyExporterTest, SecretMaterialIsNeverExported)
+{
+    struct Case
+    {
+        km::KeyMaterialKind kind;
+        bool is_asymmetric;
+    };
+    for (const auto& test_case : {Case{km::KeyMaterialKind::kUnspecified, false},
+                                  Case{km::KeyMaterialKind::kSymmetricKey, false},
+                                  Case{km::KeyMaterialKind::kSharedSecret, false},
+                                  Case{km::KeyMaterialKind::kSymmetricKey, true},
+                                  Case{km::KeyMaterialKind::kSharedSecret, true}})
+    {
+        ExportTestKey key;
+        key.handle.material_kind = test_case.kind;
+        key.handle.is_asymmetric = test_case.is_asymmetric;
+        auto factory = std::make_shared<ExportTestFactory>();
+        factory->export_error.reset();
+        factory->size_error.reset();
+        provider::KeyExporter exporter{factory};
+
+        for (const auto format : {std::optional<Format>{},
+                                  std::optional<Format>{Format::kRaw},
+                                  std::optional<Format>{Format::kDer},
+                                  std::optional<Format>{Format::kPem}})
+        {
+            auto exported = exporter.ExportKey(key, format);
+            ASSERT_FALSE(exported.has_value());
+            EXPECT_EQ(exported.error(), Error::kKeyNotExportable);
+
+            auto size = exporter.GetExportKeySize(key, format);
+            ASSERT_FALSE(size.has_value());
+            EXPECT_EQ(size.error(), Error::kKeyNotExportable);
+        }
+        EXPECT_EQ(key.export_calls, 0U);
+        EXPECT_EQ(factory->export_calls, 0U);
+        EXPECT_EQ(factory->size_calls, 0U);
+    }
+}
+
+TEST(KeyExporterTest, ExistingOpenSslSymmetricHandlerIsNotExported)
 {
     const std::vector<std::uint8_t> key_bytes(32U, 0xA5U);
     for (const char* name : {"HMAC-SHA256", "AES-256"})
@@ -266,10 +346,10 @@ TEST(KeyExporterTest, ExistingOpenSslSymmetricHandlerReproducesImportedBytes)
         auto exported = exporter.ExportKey(*key.value(), Format::kRaw);
         auto size = exporter.GetExportKeySize(*key.value(), Format::kRaw);
 
-        ASSERT_TRUE(exported.has_value()) << name;
-        EXPECT_EQ(exported.value().bytes, key_bytes) << name;
-        ASSERT_TRUE(size.has_value()) << name;
-        EXPECT_EQ(size.value(), key_bytes.size()) << name;
+        ASSERT_FALSE(exported.has_value()) << name;
+        EXPECT_EQ(exported.error(), Error::kKeyNotExportable) << name;
+        ASSERT_FALSE(size.has_value()) << name;
+        EXPECT_EQ(size.error(), Error::kKeyNotExportable) << name;
         EXPECT_TRUE(key.value()->Release().has_value());
     }
 }
@@ -321,7 +401,7 @@ TEST(KeyExporterTest, ExistingOpenSslEcExportStillRejectsMissingPublicPermission
     EXPECT_TRUE(key.value()->Release().has_value());
 }
 
-TEST(KeyExporterTest, ExistingOpenSslNonEcAsymmetricRawExportRemainsNotExportable)
+TEST(KeyExporterTest, ExistingOpenSslNonEcAsymmetricKeysHaveNoRawEncoding)
 {
     for (const char* name : {"Ed25519", "RSA-2048"})
     {
@@ -337,11 +417,11 @@ TEST(KeyExporterTest, ExistingOpenSslNonEcAsymmetricRawExportRemainsNotExportabl
 
         auto exported = exporter.ExportKey(*key.value(), Format::kRaw);
         ASSERT_FALSE(exported.has_value()) << name;
-        EXPECT_EQ(exported.error(), Error::kKeyNotExportable) << name;
+        EXPECT_EQ(exported.error(), Error::kIncompatibleKeyType) << name;
 
         auto size = exporter.GetExportKeySize(*key.value(), Format::kRaw);
         ASSERT_FALSE(size.has_value()) << name;
-        EXPECT_EQ(size.error(), Error::kKeyNotExportable) << name;
+        EXPECT_EQ(size.error(), Error::kIncompatibleKeyType) << name;
         EXPECT_TRUE(key.value()->Release().has_value());
     }
 }

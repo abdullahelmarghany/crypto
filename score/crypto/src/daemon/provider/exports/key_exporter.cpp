@@ -25,14 +25,37 @@ bool CanUseFormattedExport(common::DaemonErrorCode error) noexcept
            error == common::DaemonErrorCode::kKeyOperationNotPermitted ||
            error == common::DaemonErrorCode::kUnsupportedOperation;
 }
+
+bool HoldsPublicMaterial(const key_management::ProviderKeyHandle& handle) noexcept
+{
+    if (handle.material_kind == key_management::KeyMaterialKind::kSymmetricKey ||
+        handle.material_kind == key_management::KeyMaterialKind::kSharedSecret)
+    {
+        return false;
+    }
+    return handle.is_asymmetric || handle.material_kind == key_management::KeyMaterialKind::kPublicKey;
+}
 }  // namespace
 
 KeyExporter::KeyExporter(std::shared_ptr<key_management::IKeyFactory> factory) : m_factory{std::move(factory)} {}
 
 Expected<key_management::SecureKeyBytes, common::DaemonErrorCode> KeyExporter::ExportKey(
     const key_management::IKeyHandler& key,
-    score::crypto::FormatType format) const
+    std::optional<score::crypto::FormatType> format) const
 {
+    if (!HoldsPublicMaterial(key.GetHandle()))
+    {
+        return make_unexpected(common::DaemonErrorCode::kKeyNotExportable);
+    }
+    if (!format.has_value())
+    {
+        auto native = m_factory->ExportKey(key.GetHandle(), format);
+        if (!native.has_value() && native.error() == common::DaemonErrorCode::kUnsupportedOperation)
+        {
+            return key.Export();
+        }
+        return native;
+    }
     if (format != score::crypto::FormatType::kRaw)
     {
         return m_factory->ExportKey(key.GetHandle(), format);
@@ -52,9 +75,28 @@ Expected<key_management::SecureKeyBytes, common::DaemonErrorCode> KeyExporter::E
     return formatted;
 }
 
-Expected<std::size_t, common::DaemonErrorCode> KeyExporter::GetExportKeySize(const key_management::IKeyHandler& key,
-                                                                             score::crypto::FormatType format) const
+Expected<std::size_t, common::DaemonErrorCode> KeyExporter::GetExportKeySize(
+    const key_management::IKeyHandler& key,
+    std::optional<score::crypto::FormatType> format) const
 {
+    if (!HoldsPublicMaterial(key.GetHandle()))
+    {
+        return make_unexpected(common::DaemonErrorCode::kKeyNotExportable);
+    }
+    if (!format.has_value())
+    {
+        auto native = m_factory->GetExportKeySize(key.GetHandle(), format);
+        if (native.has_value() || native.error() != common::DaemonErrorCode::kUnsupportedOperation)
+        {
+            return native;
+        }
+        auto raw = key.Export();
+        if (!raw.has_value())
+        {
+            return make_unexpected(raw.error());
+        }
+        return raw.value().bytes.size();
+    }
     if (format != score::crypto::FormatType::kRaw)
     {
         return m_factory->GetExportKeySize(key.GetHandle(), format);

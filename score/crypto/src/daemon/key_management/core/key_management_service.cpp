@@ -326,11 +326,10 @@ Expected<IKeySlotHandler::Sptr, score::crypto::daemon::common::DaemonErrorCode> 
 
 Expected<std::monostate, common::DaemonErrorCode> KeyManagementService::AuthorizeKeyOperation(
     const ProviderKeyHandle& handle,
-    score::crypto::KeyOperationPermission permission,
-    std::optional<score::crypto::FormatType> export_format) const
+    score::crypto::KeyOperationPermission permission) const
 {
-    const auto permissions = permission == score::crypto::KeyOperationPermission::kExport && export_format.has_value()
-                                 ? PermissionSetForExport(handle, export_format.value())
+    const auto permissions = permission == score::crypto::KeyOperationPermission::kExport
+                                 ? PermissionSetForExport(handle)
                                  : PermissionSetForOperation(handle, permission);
     if (!score::crypto::HasPermission(permissions, permission))
     {
@@ -347,8 +346,7 @@ Expected<std::shared_ptr<KeyEntry>, common::DaemonErrorCode> KeyManagementServic
     data_manager::ClientId client_id,
     data_manager::DataNodeId key_node_id,
     common::ProviderId provider_id,
-    score::crypto::KeyOperationPermission permission,
-    std::optional<score::crypto::FormatType> export_format) const
+    score::crypto::KeyOperationPermission permission) const
 {
     if (provider_id == common::kInvalidProviderId)
     {
@@ -367,7 +365,7 @@ Expected<std::shared_ptr<KeyEntry>, common::DaemonErrorCode> KeyManagementServic
         return make_unexpected(common::DaemonErrorCode::kInvalidArgument);
     }
 
-    const auto authorized = AuthorizeKeyOperation(handler.GetHandle(), permission, export_format);
+    const auto authorized = AuthorizeKeyOperation(handler.GetHandle(), permission);
     if (!authorized.has_value())
     {
         return make_unexpected(authorized.error());

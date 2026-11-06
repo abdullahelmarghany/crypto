@@ -578,14 +578,19 @@ TEST_F(KeyManagementExecutorKemTest, AsymmetricHandlesKeepPublicAndPrivateOperat
         std::make_shared<TestKeyHandler>(handle, std::make_shared<ReleaseState>()));
     ASSERT_TRUE(registered.has_value());
 
-    for (const Permission required :
-         {Permission::kSign, Permission::kDerive, Permission::kVerify, Permission::kEncrypt, Permission::kWrap})
+    // Export emits only the public half, so it uses the public permissions.
+    for (const Permission required : {Permission::kSign,
+                                      Permission::kDerive,
+                                      Permission::kVerify,
+                                      Permission::kEncrypt,
+                                      Permission::kWrap,
+                                      Permission::kExport})
     {
         const score::crypto::Expected<std::shared_ptr<key_management::KeyEntry>, Error> lease =
             service->AcquireKeyForOperation(kClientId, registered.value().node_id, kProviderId, required);
         EXPECT_TRUE(lease.has_value());
     }
-    for (const Permission required : {Permission::kAgree, Permission::kExport, Permission::kDecrypt})
+    for (const Permission required : {Permission::kAgree, Permission::kDecrypt})
     {
         const score::crypto::Expected<std::shared_ptr<key_management::KeyEntry>, Error> lease =
             service->AcquireKeyForOperation(kClientId, registered.value().node_id, kProviderId, required);
@@ -594,22 +599,19 @@ TEST_F(KeyManagementExecutorKemTest, AsymmetricHandlesKeepPublicAndPrivateOperat
     }
 }
 
-TEST_F(KeyManagementExecutorKemTest, RawEcExportAuthorizationUsesPublicPermissions)
+TEST_F(KeyManagementExecutorKemTest, KeyPairExportAuthorizationUsesPublicPermissions)
 {
+    // Every export format of a key pair carries only the public half.
     struct Case
     {
-        score::crypto::FormatType format;
         Permission private_permissions;
         Permission public_permissions;
         bool permitted;
     };
-    const std::array<Case, 6U> cases{{
-        {score::crypto::FormatType::kRaw, Permission::kNone, Permission::kExport, true},
-        {score::crypto::FormatType::kDer, Permission::kNone, Permission::kExport, false},
-        {score::crypto::FormatType::kPem, Permission::kNone, Permission::kExport, false},
-        {score::crypto::FormatType::kRaw, Permission::kExport, Permission::kNone, false},
-        {score::crypto::FormatType::kDer, Permission::kExport, Permission::kNone, true},
-        {score::crypto::FormatType::kPem, Permission::kExport, Permission::kNone, true},
+    const std::array<Case, 3U> cases{{
+        {Permission::kNone, Permission::kExport, true},
+        {Permission::kExport, Permission::kNone, false},
+        {Permission::kExport, Permission::kExport, true},
     }};
 
     key_management::ProviderKeyHandle handle{};
@@ -620,7 +622,7 @@ TEST_F(KeyManagementExecutorKemTest, RawEcExportAuthorizationUsesPublicPermissio
     {
         handle.permissions = test_case.private_permissions;
         handle.public_key_permissions = test_case.public_permissions;
-        const auto authorized = service->AuthorizeKeyOperation(handle, Permission::kExport, test_case.format);
+        const auto authorized = service->AuthorizeKeyOperation(handle, Permission::kExport);
         EXPECT_EQ(authorized.has_value(), test_case.permitted);
         if (!authorized.has_value())
         {

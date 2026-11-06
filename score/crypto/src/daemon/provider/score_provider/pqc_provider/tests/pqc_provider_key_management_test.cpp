@@ -33,6 +33,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -266,10 +267,11 @@ class PqcProviderKeyExportTest : public ::testing::Test
     }
 
     score::crypto::Expected<common::ResponseParameters, Error> ExecuteExport(
-        common::OperationAction action, data_manager::DataNodeId key_id)
+        common::OperationAction action,
+        data_manager::DataNodeId key_id,
+        std::uint32_t format = static_cast<std::uint32_t>(score::crypto::FormatType::kRaw))
     {
-        common::RequestParameters request{
-            static_cast<std::uint64_t>(key_id), static_cast<std::uint32_t>(score::crypto::FormatType::kRaw)};
+        common::RequestParameters request{static_cast<std::uint64_t>(key_id), format};
         if (action == key_management::operations::KEY_EXPORT)
         {
             request.emplace_back(score::cpp::span<std::uint8_t>{export_output.data(), export_output.size()});
@@ -392,12 +394,11 @@ TEST_F(PqcProviderKeyExportTest, UnspecifiedPublicPermissionsAllowExportAndExpor
     EXPECT_EQ(export_output, public_key);
 }
 
-TEST_F(PqcProviderKeyExportTest, NonPublicKeyRolesCannotUsePublicExportPermissions)
+TEST_F(PqcProviderKeyExportTest, SecretKeyRolesCannotUsePublicExportPermissions)
 {
-    for (const auto kind : {key_management::KeyMaterialKind::kPrivateKey,
-                           key_management::KeyMaterialKind::kSymmetricKey,
-                           key_management::KeyMaterialKind::kSharedSecret,
-                           key_management::KeyMaterialKind::kUnspecified})
+    for (const auto kind : {key_management::KeyMaterialKind::kSymmetricKey,
+                            key_management::KeyMaterialKind::kSharedSecret,
+                            key_management::KeyMaterialKind::kUnspecified})
     {
         SCOPED_TRACE(static_cast<std::uint8_t>(kind));
         for (const auto public_permissions :
@@ -406,7 +407,6 @@ TEST_F(PqcProviderKeyExportTest, NonPublicKeyRolesCannotUsePublicExportPermissio
             key_management::ProviderKeyHandle handle{};
             handle.provider_id = kProviderId;
             handle.material_kind = kind;
-            handle.is_asymmetric = (kind == key_management::KeyMaterialKind::kPrivateKey);
             handle.permissions = Permission::kDerive;
             handle.public_key_permissions = public_permissions;
             const auto key_id = Register(
@@ -420,22 +420,72 @@ TEST_F(PqcProviderKeyExportTest, NonPublicKeyRolesCannotUsePublicExportPermissio
     }
 }
 
-TEST_F(PqcProviderKeyExportTest, PrivateAndSymmetricKeysRetainTheirOwnExportPermissions)
+TEST_F(PqcProviderKeyExportTest, PrivateKeyExportUsesPublicHalfPermissions)
 {
-    for (const auto kind : {key_management::KeyMaterialKind::kPrivateKey, key_management::KeyMaterialKind::kSymmetricKey})
+    // A private-key handle exports only its public key, so the public half's
+    // permissions govern the export.
+    for (const auto& [private_permissions, public_permissions, permitted] :
+         {std::tuple{Permission::kExport, Permission::kNone, false},
+          std::tuple{Permission::kDerive, Permission::kExport, true}})
     {
-        key_management::ProviderKeyHandle handle{};
-        handle.provider_id = kProviderId;
-        handle.material_kind = kind;
-        handle.is_asymmetric = (kind == key_management::KeyMaterialKind::kPrivateKey);
-        handle.permissions = Permission::kExport;
-        handle.public_key_permissions = Permission::kNone;
-        const auto key_id = Register(
-            std::make_shared<PqcProviderKeyHandler>(nullptr, std::vector<std::uint8_t>{}, handle));
+        auto handle = KemHandle(key_management::KeyMaterialKind::kPrivateKey);
+        handle.permissions = private_permissions;
+        handle.public_key_permissions = public_permissions;
+        const std::vector<std::uint8_t> public_key(1184U, 0xA5U);
+        const auto key_id = Register(std::make_shared<PqcProviderKeyHandler>(nullptr, public_key, handle));
         ASSERT_NE(key_id, 0U);
 
-        auto lease = service->AcquireKeyForOperation(kClientId, key_id, kProviderId, Permission::kExport);
-        ASSERT_TRUE(lease.has_value());
+        export_output.assign(public_key.size(), 0U);
+        auto exported = ExecuteExport(key_management::operations::KEY_EXPORT, key_id);
+        EXPECT_EQ(exported.has_value(), permitted);
+        if (exported.has_value())
+        {
+            EXPECT_EQ(export_output, public_key);
+        }
+        else
+        {
+            EXPECT_EQ(exported.error(), Error::kKeyOperationNotPermitted);
+        }
+    }
+}
+
+TEST_F(PqcProviderKeyExportTest, NativeFormatExportsRawPublicKey)
+{
+    auto handle = KemHandle(key_management::KeyMaterialKind::kPublicKey);
+    handle.public_key_permissions = Permission::kExport;
+    const std::vector<std::uint8_t> public_key(1184U, 0xA5U);
+    const auto key_id = Register(std::make_shared<PqcProviderKeyHandler>(nullptr, public_key, handle));
+    ASSERT_NE(key_id, 0U);
+
+    auto size = ExecuteExport(
+        key_management::operations::KEY_GET_EXPORT_SIZE, key_id, key_management::operations::kFormatNative);
+    export_output.assign(public_key.size(), 0U);
+    auto exported =
+        ExecuteExport(key_management::operations::KEY_EXPORT, key_id, key_management::operations::kFormatNative);
+
+    ASSERT_TRUE(size.has_value());
+    EXPECT_EQ(std::get<std::uint64_t>(size.value()[0]), public_key.size());
+    ASSERT_TRUE(exported.has_value());
+    EXPECT_EQ(std::get<std::uint64_t>(exported.value()[0]), public_key.size());
+    EXPECT_EQ(export_output, public_key);
+}
+
+TEST_F(PqcProviderKeyExportTest, SymmetricKeysAreNotExportedEvenWithExportPermission)
+{
+    key_management::ProviderKeyHandle handle{};
+    handle.provider_id = kProviderId;
+    handle.material_kind = key_management::KeyMaterialKind::kSymmetricKey;
+    handle.permissions = Permission::kExport;
+    const auto key_id =
+        Register(std::make_shared<PqcProviderKeyHandler>(nullptr, std::vector<std::uint8_t>(32U, 0xA5U), handle));
+    ASSERT_NE(key_id, 0U);
+
+    export_output.assign(32U, 0U);
+    for (const auto action : {key_management::operations::KEY_GET_EXPORT_SIZE, key_management::operations::KEY_EXPORT})
+    {
+        auto result = ExecuteExport(action, key_id);
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), Error::kKeyNotExportable);
     }
 }
 

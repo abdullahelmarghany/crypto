@@ -512,6 +512,18 @@ Permissions are enforced by the daemon at context creation time. Each
    EncapsulateKey()                       → kAgree
    DecapsulateKey()                       → kAgree
 
+``ExportKey()`` exports public keys only: SubjectPublicKeyInfo as DER or
+PEM, or the uncompressed EC point (the raw public key for PQC keys) as
+``kRaw``. Without a format it uses the provider's native format: DER for
+OpenSSL keys, raw for PQC keys. It checks ``kExport`` on the public-key
+permissions and fails with ``kKeyOperationNotPermitted`` without it.
+Private and secret key material never leaves the daemon in plaintext, only
+wrapped (``WrapKey()``). For a private key or key pair handle, the public
+half is exported. Exporting a symmetric key or a shared secret fails with
+``kKeyNotExportable``.
+``GetExportKeySize()`` refuses the same way. See
+:ref:`crypto_key_export_formats` for the encodings per key type.
+
 If the key's permissions do not include the required operation, the
 daemon returns ``CryptoErrorCode::kKeyOperationNotPermitted`` and the
 context is not created. This is a fail-fast check — no resources are

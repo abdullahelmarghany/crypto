@@ -215,6 +215,24 @@ TEST_F(KeySlotInfoTest, LoadKey_SlotOfAnotherProvider_IsRefused)
         EXPECT_TRUE(c.owner->LoadKey(slot).has_value()) << c.slot;
     }
 }
+#else
+// Without the PKCS#11 backend the provider named by this slot is not
+// registered, so the slot has no owner to serve it.
+constexpr auto kPkcs11Slot = "HMAC_SHA256_IntegrationTestKey";
+
+TEST_F(KeySlotInfoTest, SlotOfUnregisteredProvider_ReportsProviderNotAvailable)
+{
+    const auto slot = ResolveSlot(kPkcs11Slot);
+    const auto expected = static_cast<score::result::ErrorCode>(CryptoErrorCode::kProviderNotAvailable);
+
+    auto info = key_mgmt_->GetKeySlotInfo(slot);
+    ASSERT_FALSE(info.has_value());
+    EXPECT_EQ(*info.error(), expected) << info.error().Message();
+
+    auto loaded = key_mgmt_->LoadKey(slot);
+    ASSERT_FALSE(loaded.has_value());
+    EXPECT_EQ(*loaded.error(), expected) << loaded.error().Message();
+}
 #endif  // SCORE_CRYPTO_HARDWARE_BACKEND_ENABLED
 
 }  // namespace

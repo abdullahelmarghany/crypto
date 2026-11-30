@@ -711,6 +711,13 @@ score::Result<KeySlotInfo> KeyManagementContextImpl::GetKeySlotInfo(const Crypto
             validator.getParameterAt<std::uint16_t>(0, idx).value();
         ++info.compatible_provider_count;
     }
+    // The daemon sends at most kMaxCompatibleProviders; more is not dropped silently.
+    if (validator
+            .isParameterOfType<std::uint16_t>(0, kFirstCompatibleProviderIdx + KeySlotInfo::kMaxCompatibleProviders)
+            .has_value())
+    {
+        return invalid_response("has more compatible providers than KeySlotInfo holds");
+    }
 
     return info;
 }

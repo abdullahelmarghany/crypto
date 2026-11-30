@@ -106,10 +106,12 @@ enum class ProviderType : uint8_t
 /// For keys:
 /// - kDer: PKCS#8 or SEC1 private key, or SubjectPublicKeyInfo public key.
 /// - kPem: the same structures as kDer in one unencrypted PEM block.
-/// - kRaw: plain key bytes for symmetric keys (AES, HMAC), or an uncompressed
-///   SEC1 point 0x04||X||Y for EC public keys. Symmetric keys accept only kRaw.
+/// - kRaw: plain key bytes for symmetric keys (AES, HMAC), an uncompressed
+///   SEC1 point 0x04||X||Y for EC public keys, or the encoded public key for
+///   PQC keys (ML-KEM, ML-DSA). Symmetric and PQC keys accept only kRaw.
 /// Key import also takes no format (std::nullopt) to mean the key type's native
-/// format; see ImportKeyParams::format.
+/// format; see ImportKeyParams::format. The architecture documentation lists
+/// the accepted encodings per key type ("Key import formats").
 enum class FormatType : uint8_t
 {
     kDer,  ///< Distinguished Encoding Rules (binary) encoding.

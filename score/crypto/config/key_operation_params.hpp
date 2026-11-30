@@ -637,9 +637,11 @@ struct ImportKeyParams
     ///   (after optional whitespace), a raw uncompressed point when it starts with
     ///   0x04 and the algorithm is EC, DER otherwise.
     ///
-    /// An explicit format is enforced strictly: symmetric keys accept only kRaw,
-    /// asymmetric keys kDer or kPem, and EC public keys also kRaw. Symmetric keys
-    /// must have the exact AES key length, or at least the digest length for HMAC.
+    /// An explicit format is enforced strictly: symmetric and PQC keys accept
+    /// only kRaw, other asymmetric keys kDer or kPem, and EC public keys also
+    /// kRaw. The architecture documentation lists the accepted encodings per
+    /// key type ("Key import formats"). Symmetric keys
+    /// must have the exact AES key length; an HMAC key may have any non-zero length.
     std::optional<FormatType> format{std::nullopt};
 
     /// @brief Algorithm identifier for the imported key (required).

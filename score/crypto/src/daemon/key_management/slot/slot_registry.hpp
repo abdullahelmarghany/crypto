@@ -213,15 +213,19 @@ class SlotRegistry : public std::enable_shared_from_this<SlotRegistry>
     ///
     /// For each slot:
     ///   1. Iterate over provider_names
-    ///   2. Call provider_manager.GetProvider(name) to get the instance
-    ///   3. Call instance->GetProviderId() to get the numeric ID
-    ///   4. Append numeric ID to provider_ids
-    ///   5. Log warning if a name is not found
+    ///   2. Call provider_manager.GetRegisteredProviderId(name) to get the
+    ///      numeric ID assigned at registration
+    ///   3. Append numeric ID to provider_ids
+    ///   4. Log warning if no provider of that name is registered
+    ///
+    /// IDs are resolved whether or not the provider initialized, so a provider
+    /// that becomes available after startup serves its slots; whether it is
+    /// available is checked when a slot is used.
     ///
     /// After this call, provider_ids is populated and ready for runtime.
     /// provider_names may be cleared after this to save memory (future).
     ///
-    /// @param provider_manager  The ProviderManager instance (post-Initialize).
+    /// @param provider_manager  The ProviderManager instance (post-registration).
     void ResolveProviderIds(const provider::ProviderManager& provider_manager);
 
   private:

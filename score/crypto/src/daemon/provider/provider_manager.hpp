@@ -152,6 +152,20 @@ class ProviderManager
     std::shared_ptr<IProvider> GetProvider(const common::ProviderName& providerName) const;
 
     /**
+     * @brief Get the numeric ID assigned to a provider at registration
+     *
+     * Unlike GetProvider(), this does not depend on (or attempt) the provider's
+     * initialization, so an ID can be resolved for a provider that is not
+     * available yet but may become available later.
+     *
+     * @param providerName The human-readable provider name
+     * @return The provider's numeric ID, or std::nullopt if no provider of this
+     * name is registered
+     */
+    [[nodiscard]] std::optional<common::ProviderId> GetRegisteredProviderId(
+        const common::ProviderName& providerName) const;
+
+    /**
      * @brief Get the default provider for a specific crypto provider type
      *
      * @param cryptoType The functional category

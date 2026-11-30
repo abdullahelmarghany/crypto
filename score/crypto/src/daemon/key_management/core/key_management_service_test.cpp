@@ -13,7 +13,6 @@
 
 #include "score/crypto/src/daemon/key_management/core/key_management_service.hpp"
 
-#include "score/crypto/types/key.hpp"
 #include "score/crypto/src/daemon/common/algorithm_catalog.hpp"
 #include "score/crypto/src/daemon/common/daemon_error.hpp"
 #include "score/crypto/src/daemon/config/inc/config.hpp"
@@ -27,6 +26,7 @@
 #include "score/crypto/src/daemon/key_management/slot/slot_registry.hpp"
 #include "score/crypto/src/daemon/provider/i_provider.hpp"
 #include "score/crypto/src/daemon/provider/provider_manager.hpp"
+#include "score/crypto/types/key.hpp"
 
 #include <gtest/gtest.h>
 
@@ -145,6 +145,10 @@ class StubProvider final : public provider::IProvider
 
     bool Initialize(const provider::ProviderInitContext& ctx) override
     {
+        if (m_fail_init)
+        {
+            return false;
+        }
         m_provider_id = ctx.numeric_id;
         m_slot_handler->SetProviderId(m_provider_id);
         m_initialized = true;
@@ -176,8 +180,15 @@ class StubProvider final : public provider::IProvider
         return m_slot_handler;
     }
 
+    /// Makes Initialize() fail until cleared, like a token that is not ready yet.
+    void SetFailInit(bool fail)
+    {
+        m_fail_init = fail;
+    }
+
   private:
     std::shared_ptr<StubSlotHandler> m_slot_handler;
+    bool m_fail_init{false};
     common::ProviderId m_provider_id{common::kInvalidProviderId};
     common::ProviderName m_name{std::string{kProviderName}};
     bool m_initialized{false};
@@ -376,6 +387,95 @@ TEST_F(BindAndAuthorizeTest, IncompatibleLoadedSlotKeyIsRefusedAndReleasedAfterT
     ASSERT_FALSE(second.has_value());
     EXPECT_EQ(second.error(), common::DaemonErrorCode::kIncompatibleKeyType);
     EXPECT_EQ(m_slot_handler->LoadCalls(), 2);
+}
+
+// ---------------------------------------------------------------------------
+// Slot ownership when a provider is not available at startup
+// ---------------------------------------------------------------------------
+
+class SlotOwnershipTest : public ::testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        m_data_manager = std::make_shared<data_manager::DataManager>();
+        m_slot_registry = std::make_shared<km::SlotRegistry>();
+        m_late_handler = std::make_shared<StubSlotHandler>();
+        m_late = std::make_shared<StubProvider>(m_late_handler);
+        m_late->SetFailInit(true);
+
+        m_provider_manager = std::make_shared<provider::ProviderManager>(config::ProviderInitConfig{});
+        ASSERT_TRUE(
+            m_provider_manager->RegisterProvider("SW",
+                                                 std::make_shared<StubProvider>(std::make_shared<StubSlotHandler>()),
+                                                 common::CryptoProviderType::SOFTWARE));
+        ASSERT_TRUE(m_provider_manager->RegisterProvider("LATE", m_late, common::CryptoProviderType::HARDWARE));
+        ASSERT_TRUE(m_provider_manager->Initialize());
+        ASSERT_FALSE(m_late->IsInitialized());
+
+        m_kms = std::make_shared<km::KeyManagementService>(m_data_manager, m_provider_manager, m_slot_registry);
+    }
+
+    void TearDown() override
+    {
+        m_data_manager.reset();
+    }
+
+    km::SlotHandle AddSlot(const std::string& provider_name)
+    {
+        km::KeySlotConfig config{};
+        config.slot_name = "slot";
+        config.algorithm = std::string{kAlgorithmName};
+        config.provider_names = {provider_name};
+        config.allowed_operations = score::crypto::KeyOperationPermission::kMac;
+
+        const auto handle = m_slot_registry->RegisterSlot(config);
+        m_slot_registry->ResolveProviderIds(*m_provider_manager);
+        return handle;
+    }
+
+    std::shared_ptr<data_manager::DataManager> m_data_manager;
+    std::shared_ptr<km::SlotRegistry> m_slot_registry;
+    std::shared_ptr<StubSlotHandler> m_late_handler;
+    std::shared_ptr<StubProvider> m_late;
+    std::shared_ptr<provider::ProviderManager> m_provider_manager;
+    std::shared_ptr<km::KeyManagementService> m_kms;
+};
+
+TEST_F(SlotOwnershipTest, SlotOfProviderThatFailedInitIsStillOwnedByIt)
+{
+    const auto handle = AddSlot("LATE");
+
+    const auto owner = m_slot_registry->GetPrimaryProviderId(handle);
+
+    ASSERT_TRUE(owner.has_value());
+    EXPECT_EQ(owner.value(), m_provider_manager->GetRegisteredProviderId("LATE"));
+}
+
+TEST_F(SlotOwnershipTest, SlotIsRefusedWhileItsProviderIsUnavailableAndServedOnceItComesUp)
+{
+    const auto handle = AddSlot("LATE");
+    const auto owner = m_slot_registry->GetPrimaryProviderId(handle);
+    ASSERT_TRUE(owner.has_value());
+    const auto config = m_slot_registry->GetConfig(handle);
+    ASSERT_TRUE(config.has_value());
+
+    const auto while_down = m_kms->GetSlotHandler(owner.value(), *config.value());
+    ASSERT_FALSE(while_down.has_value());
+    EXPECT_EQ(while_down.error(), common::DaemonErrorCode::kProviderNotAvailable);
+
+    m_late->SetFailInit(false);
+
+    const auto after_recovery = m_kms->GetSlotHandler(owner.value(), *config.value());
+    ASSERT_TRUE(after_recovery.has_value());
+    EXPECT_EQ(after_recovery.value(), m_late_handler);
+}
+
+TEST_F(SlotOwnershipTest, SlotOfUnregisteredProviderHasNoOwner)
+{
+    const auto handle = AddSlot("UNREGISTERED");
+
+    EXPECT_FALSE(m_slot_registry->GetPrimaryProviderId(handle).has_value());
 }
 
 }  // namespace

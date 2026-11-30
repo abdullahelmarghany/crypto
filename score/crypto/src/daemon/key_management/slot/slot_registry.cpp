@@ -126,15 +126,17 @@ void SlotRegistry::ResolveProviderIds(const provider::ProviderManager& provider_
         entry.config.provider_ids.clear();
         for (const auto& name : entry.config.provider_names)
         {
-            auto provider = provider_manager.GetProvider(name);
-            if (provider)
+            // Ownership follows registration, not initialization: a provider that is not
+            // available yet keeps its slots and serves them once it comes up.
+            const auto provider_id = provider_manager.GetRegisteredProviderId(name);
+            if (provider_id.has_value())
             {
-                entry.config.provider_ids.push_back(provider->GetProviderId());
+                entry.config.provider_ids.push_back(provider_id.value());
             }
             else
             {
-                score::mw::log::LogError() << LOG_PREFIX << "Warning: provider '" << name << "' not found for slot '"
-                                           << entry.config.slot_name << "'";
+                score::mw::log::LogError() << LOG_PREFIX << "Warning: provider '" << name
+                                           << "' not registered for slot '" << entry.config.slot_name << "'";
             }
         }
     }

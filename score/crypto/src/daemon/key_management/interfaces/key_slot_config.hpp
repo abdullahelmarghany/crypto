@@ -166,8 +166,9 @@ struct KeySlotConfig
     std::vector<common::ProviderName> provider_names;
 
     /// @brief Runtime: Ordered numeric provider IDs. [0] is the primary (sole writer).
-    ///        Populated by SlotRegistry::ResolveProviderIds() after ProviderManager
-    ///        initialization. Subsequent entries are read-only consumers.
+    ///        Populated by SlotRegistry::ResolveProviderIds() from the providers
+    ///        registered with ProviderManager, whether or not they initialized.
+    ///        Subsequent entries are read-only consumers.
     std::vector<common::ProviderId> provider_ids;
 
     /// @brief Permitted crypto operations for keys loaded from this slot.

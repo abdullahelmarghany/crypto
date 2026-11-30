@@ -14,7 +14,6 @@
 #ifndef SCORE_CRYPTO_SRC_DAEMON_KEY_MANAGEMENT_CORE_KEY_MANAGEMENT_SERVICE_HPP
 #define SCORE_CRYPTO_SRC_DAEMON_KEY_MANAGEMENT_CORE_KEY_MANAGEMENT_SERVICE_HPP
 
-#include "score/crypto/types/key.hpp"
 #include "score/crypto/src/daemon/common/algorithm_catalog.hpp"
 #include "score/crypto/src/daemon/common/context/context_mode.hpp"
 #include "score/crypto/src/daemon/common/daemon_error.hpp"
@@ -28,6 +27,7 @@
 #include "score/crypto/src/daemon/key_management/interfaces/key_types.hpp"
 #include "score/crypto/src/daemon/key_management/slot/slot_registry.hpp"
 #include "score/crypto/src/daemon/provider/provider_manager.hpp"
+#include "score/crypto/types/key.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -197,7 +197,8 @@ class KeyManagementService final
     ///         kInvalidArgument when the node is unknown or is neither node kind;
     ///         kUnsupportedOperation when the key belongs to another provider, or the provider
     ///         has no slot support;
-    ///         kProviderNotAvailable when the slot has no primary provider;
+    ///         kProviderNotAvailable when the slot has no registered primary provider, or that
+    ///         provider is not available (not initialized);
     ///         kInternalError when a node is inconsistent;
     ///         otherwise the error of LoadOrShare when the key cannot be loaded.
     [[nodiscard]] Expected<KeyBindingResult, score::crypto::daemon::common::DaemonErrorCode> BindKeyToContext(
@@ -278,6 +279,10 @@ class KeyManagementService final
     ///
     /// A key-management context may be served by a different provider than the
     /// slot it addresses; only the owning provider's handler can read the slot.
+    ///
+    /// @return kProviderNotAvailable when the provider is not available (e.g. its
+    ///         initialization has not succeeded yet); kUnsupportedOperation when it
+    ///         has no slot support.
     [[nodiscard]] Expected<IKeySlotHandler::Sptr, score::crypto::daemon::common::DaemonErrorCode> GetSlotHandler(
         const common::ProviderId& provider_id,
         const KeySlotConfig& slot_config);

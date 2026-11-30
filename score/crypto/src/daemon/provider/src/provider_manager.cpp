@@ -251,6 +251,17 @@ std::shared_ptr<IProvider> ProviderManager::GetProvider(const common::ProviderNa
     return it->second.instance;
 }
 
+std::optional<common::ProviderId> ProviderManager::GetRegisteredProviderId(
+    const common::ProviderName& providerName) const
+{
+    const auto it = m_providers.find(providerName);
+    if ((it == m_providers.end()) || !it->second.instance)
+    {
+        return std::nullopt;
+    }
+    return it->second.numeric_id;
+}
+
 std::shared_ptr<IProvider> ProviderManager::GetProvider(common::CryptoProviderType cryptoType) const
 {
     auto it = m_typeToProviderId.find(cryptoType);

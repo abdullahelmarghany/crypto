@@ -158,8 +158,8 @@ Expected<common::ProviderId, score::crypto::daemon::common::DaemonErrorCode> Key
     const key_management::SlotResolution& resolution) const
 {
     // Slot handlers are provider-specific, so a slot is only ever accessed
-    // through its owner. A slot whose configured provider was not registered
-    // at startup has no owner and is refused instead of being guessed at.
+    // through its owner. A slot none of whose configured providers is
+    // registered has no owner and is refused instead of being guessed at.
     auto owner = m_service->GetSlotRegistry()->GetPrimaryProviderId(resolution.handle);
     if (!owner.has_value())
     {

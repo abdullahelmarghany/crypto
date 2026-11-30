@@ -61,7 +61,7 @@ class KeyManagementExecutor final
     std::shared_ptr<key_management::IKeySlotHandler> m_slot_handler;
     std::shared_ptr<key_management::KeyManagementService> m_service;
 
-    /// Primary provider of a resolved slot; kProviderNotAvailable if none is available.
+    /// Primary provider of a resolved slot; kProviderNotAvailable if none is registered.
     [[nodiscard]] Expected<common::ProviderId, score::crypto::daemon::common::DaemonErrorCode> OwnerOf(
         const key_management::SlotResolution& resolution) const;
 

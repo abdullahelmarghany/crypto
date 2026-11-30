@@ -546,7 +546,7 @@ struct ImportKeyParams
     ///
     /// An explicit format is enforced strictly: symmetric keys accept only kRaw,
     /// asymmetric keys kDer or kPem, and EC public keys also kRaw. Symmetric keys
-    /// must have the exact AES key length, or at least the digest length for HMAC.
+    /// must have the exact AES key length; an HMAC key may have any non-zero length.
     std::optional<FormatType> format{std::nullopt};
 
     /// @brief Algorithm identifier for the imported key (required).

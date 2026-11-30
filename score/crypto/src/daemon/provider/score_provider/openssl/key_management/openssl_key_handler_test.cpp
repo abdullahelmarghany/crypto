@@ -28,6 +28,8 @@
 #include "score/tests/utility/test_utility.hpp"
 
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -569,29 +571,23 @@ TEST_F(OpenSslKeyHandlerTest, ImportKey_AesWrongLength_IsRejected)
     }
 }
 
-TEST_F(OpenSslKeyHandlerTest, ImportKey_HmacShorterThanDigest_IsRejected)
+TEST_F(OpenSslKeyHandlerTest, ImportKey_HmacOfAnyLength_IsAccepted)
 {
-    struct Case
+    // RFC 2104 allows any HMAC key length; RFC 4231 test case 1 uses a 20-byte
+    // key for every SHA-2 HMAC, and a key longer than a block is hashed.
+    for (const char* name : {"HMAC-SHA256", "HMAC-SHA384", "HMAC-SHA512"})
     {
-        const char* name;
-        std::size_t digest_size;
-    };
-    for (const auto& c : {Case{"HMAC-SHA256", 32U}, Case{"HMAC-SHA384", 48U}, Case{"HMAC-SHA512", 64U}})
-    {
-        const std::vector<std::uint8_t> short_key(c.digest_size - 1U, 0x22U);
-        auto rejected = m_factory->ImportKey(SymmetricImport(c.name, short_key));
-        ASSERT_FALSE(rejected.has_value()) << c.name << " accepted a key shorter than its digest";
-        EXPECT_EQ(rejected.error(), common::DaemonErrorCode::kIncompatibleKeyType) << c.name;
-
-        // The digest length is a floor, not a fixed size: a longer HMAC key is valid.
-        for (const std::size_t good : {c.digest_size, 2U * c.digest_size})
+        for (const std::size_t size : {std::size_t{1U}, std::size_t{20U}, std::size_t{64U}, std::size_t{200U}})
         {
-            const std::vector<std::uint8_t> key(good, 0x22U);
-            auto accepted = m_factory->ImportKey(SymmetricImport(c.name, key));
-            ASSERT_TRUE(accepted.has_value()) << c.name << " rejected " << good << " bytes";
-            EXPECT_EQ(accepted.value()->GetHandle().key_size, good);
+            const std::vector<std::uint8_t> key(size, 0x0BU);
+            auto accepted = m_factory->ImportKey(SymmetricImport(name, key));
+            ASSERT_TRUE(accepted.has_value()) << name << " rejected " << size << " bytes";
+            EXPECT_EQ(accepted.value()->GetHandle().key_size, size);
             EXPECT_TRUE(accepted.value()->Release().has_value());
         }
+
+        const std::vector<std::uint8_t> empty{};
+        EXPECT_FALSE(m_factory->ImportKey(SymmetricImport(name, empty)).has_value()) << name;
     }
 }
 
@@ -1127,6 +1123,63 @@ std::vector<std::uint8_t> Bytes(std::string_view text)
 {
     return std::vector<std::uint8_t>{text.begin(), text.end()};
 }
+
+/// Armours DER bytes as one PEM block with the given label.
+std::vector<std::uint8_t> ToPem(const std::vector<std::uint8_t>& der, const std::string& label)
+{
+    constexpr std::string_view kAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string base64;
+    for (std::size_t i = 0U; i < der.size(); i += 3U)
+    {
+        const std::size_t n = std::min<std::size_t>(3U, der.size() - i);
+        std::uint32_t chunk = static_cast<std::uint32_t>(der[i]) << 16U;
+        chunk |= (n > 1U) ? (static_cast<std::uint32_t>(der[i + 1U]) << 8U) : 0U;
+        chunk |= (n > 2U) ? static_cast<std::uint32_t>(der[i + 2U]) : 0U;
+        for (std::size_t k = 0U; k < 4U; ++k)
+        {
+            base64 += (k <= n) ? kAlphabet[(chunk >> (18U - (6U * k))) & 0x3FU] : '=';
+        }
+    }
+    std::string pem = "-----BEGIN " + label + "-----\n";
+    for (std::size_t i = 0U; i < base64.size(); i += 64U)
+    {
+        pem += base64.substr(i, 64U) + "\n";
+    }
+    return Bytes(pem + "-----END " + label + "-----\n");
+}
+
+/// Decodes base64 text, skipping line breaks.
+std::vector<std::uint8_t> FromBase64(std::string_view text)
+{
+    constexpr std::string_view kAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::vector<std::uint8_t> out;
+    std::uint32_t acc = 0U;
+    std::size_t bits = 0U;
+    for (const char c : text)
+    {
+        const auto pos = kAlphabet.find(c);
+        if (pos == std::string_view::npos)
+        {
+            continue;
+        }
+        acc = (acc << 6U) | static_cast<std::uint32_t>(pos);
+        bits += 6U;
+        if (bits >= 8U)
+        {
+            bits -= 8U;
+            out.push_back(static_cast<std::uint8_t>((acc >> bits) & 0xFFU));
+        }
+    }
+    return out;
+}
+
+/// The DER body of a single-block PEM vector.
+std::vector<std::uint8_t> PemBody(const std::vector<std::uint8_t>& pem)
+{
+    const std::string text{pem.begin(), pem.end()};
+    const std::size_t begin = text.find('\n') + 1U;
+    return FromBase64(std::string_view{text}.substr(begin, text.find("-----END") - begin));
+}
 }  // namespace
 
 TEST_F(OpenSslKeyHandlerTest, ImportPem_PrivateKeys_KeepPrivateHalf)
@@ -1218,6 +1271,9 @@ TEST_F(OpenSslKeyHandlerTest, ImportPem_MalformedInput_IsRejected)
     const std::vector<std::pair<const char*, std::vector<std::uint8_t>>> cases = {
         {"not PEM at all", Bytes("garbage")},
         {"leading garbage", Bytes("junk\n" + text)},
+        {"malformed BEGIN line before the block", Bytes("-----BEGIN invalid junk\n" + text)},
+        {"BEGIN line without a line end", Bytes("-----BEGIN PUBLIC KEY-----")},
+        {"empty label", Bytes("-----BEGIN -----\n" + text)},
         {"trailing garbage", Bytes(text + "junk\n")},
         {"second PEM block", Bytes(text + text)},
         {"missing END line", Bytes(text.substr(0U, text.find("-----END")))},
@@ -1259,6 +1315,77 @@ TEST_F(OpenSslKeyHandlerTest, ImportPem_LabelDisagreesWithContent_IsRejected)
     }
 }
 
+TEST_F(OpenSslKeyHandlerTest, ImportPem_PrivateLabelMustNameTheBodyStructure)
+{
+    // Each private label fixes the DER structure: PKCS#8 for PRIVATE KEY, SEC1
+    // for EC PRIVATE KEY, PKCS#1 for RSA PRIVATE KEY. An EC key under another
+    // label is refused even though a generic parser would accept it.
+    const auto pkcs8 = ReadVector("/P256-SHA256/siggen_private_key.der");
+    const auto sec1 = PemBody(ReadVector("/P256-SHA256/siggen_private_key_sec1.pem"));
+    ASSERT_FALSE(pkcs8.empty());
+    ASSERT_FALSE(sec1.empty());
+
+    for (const auto& [what, data] : std::vector<std::pair<const char*, std::vector<std::uint8_t>>>{
+             {"PKCS#8 as EC PRIVATE KEY", ToPem(pkcs8, "EC PRIVATE KEY")},
+             {"PKCS#8 as RSA PRIVATE KEY", ToPem(pkcs8, "RSA PRIVATE KEY")},
+             {"SEC1 as PRIVATE KEY", ToPem(sec1, "PRIVATE KEY")},
+             {"SEC1 as RSA PRIVATE KEY", ToPem(sec1, "RSA PRIVATE KEY")},
+         })
+    {
+        auto result = m_factory->ImportKey(PemImport("ECDSA-P256", data));
+        ASSERT_FALSE(result.has_value()) << what;
+        EXPECT_EQ(result.error(), common::DaemonErrorCode::kInvalidFormat) << what;
+    }
+
+    for (const auto& [what, data] : std::vector<std::pair<const char*, std::vector<std::uint8_t>>>{
+             {"PKCS#8 as PRIVATE KEY", ToPem(pkcs8, "PRIVATE KEY")},
+             {"SEC1 as EC PRIVATE KEY", ToPem(sec1, "EC PRIVATE KEY")},
+         })
+    {
+        auto result = m_factory->ImportKey(PemImport("ECDSA-P256", data));
+        ASSERT_TRUE(result.has_value()) << what << " error " << static_cast<int>(result.error());
+        EXPECT_TRUE(result.value()->Release().has_value());
+    }
+}
+
+TEST_F(OpenSslKeyHandlerTest, ImportPem_RsaPkcs1PrivateKey_IsAccepted)
+{
+    const auto pkcs1 = tests::utility::read_bin("score/tests/test_vectors/rsa/RSA4096-PSS-NIST/private_key.der");
+    ASSERT_FALSE(pkcs1.empty());
+
+    auto result = m_factory->ImportKey(PemImport("RSA-4096", ToPem(pkcs1, "RSA PRIVATE KEY")));
+    ASSERT_TRUE(result.has_value()) << "error " << static_cast<int>(result.error());
+    EXPECT_TRUE(score::crypto::HasPermission(result.value()->GetHandle().permissions,
+                                             score::crypto::KeyOperationPermission::kSign));
+    EXPECT_TRUE(result.value()->Release().has_value());
+
+    auto relabelled = m_factory->ImportKey(PemImport("RSA-4096", ToPem(pkcs1, "PRIVATE KEY")));
+    ASSERT_FALSE(relabelled.has_value()) << "A PKCS#1 body is not a PKCS#8 PRIVATE KEY";
+    EXPECT_EQ(relabelled.error(), common::DaemonErrorCode::kInvalidFormat);
+}
+
+TEST_F(OpenSslKeyHandlerTest, ImportPem_EncryptedBodyUnderPlainLabel_IsRejected)
+{
+    // An EncryptedPrivateKeyInfo relabelled PRIVATE KEY must not be decrypted.
+    const auto encrypted = PemBody(ReadVector("/P256-SHA256/siggen_private_key_encrypted.pem"));
+    ASSERT_FALSE(encrypted.empty());
+
+    auto result = m_factory->ImportKey(PemImport("ECDSA-P256", ToPem(encrypted, "PRIVATE KEY")));
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), common::DaemonErrorCode::kInvalidFormat);
+}
+
+TEST_F(OpenSslKeyHandlerTest, ImportPem_TrailingBytesInBody_AreRejected)
+{
+    auto der = ReadVector("/P256-SHA256/siggen_private_key.der");
+    ASSERT_FALSE(der.empty());
+    der.push_back(0x00U);
+
+    auto result = m_factory->ImportKey(PemImport("ECDSA-P256", ToPem(der, "PRIVATE KEY")));
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), common::DaemonErrorCode::kInvalidFormat);
+}
+
 TEST_F(OpenSslKeyHandlerTest, ImportPem_SurroundingWhitespace_IsAccepted)
 {
     const auto pem = ReadVector("/P256-SHA256/siggen_public_key.pem");
@@ -1298,7 +1425,7 @@ TEST_F(OpenSslKeyHandlerTest, ImportNative_Symmetric_IsRawWithLengthChecks)
     for (const auto& [name, good_size, bad_size] :
          {std::tuple<const char*, std::size_t, std::size_t>{"AES-128", 16U, 15U},
           std::tuple<const char*, std::size_t, std::size_t>{"AES-256", 32U, 31U},
-          std::tuple<const char*, std::size_t, std::size_t>{"HMAC-SHA256", 32U, 31U}})
+          std::tuple<const char*, std::size_t, std::size_t>{"AES-192", 24U, 32U}})
     {
         const std::vector<std::uint8_t> good(good_size, 0x5AU);
         auto ok = m_factory->ImportKey(SymmetricImport(name, good, std::nullopt));
@@ -1311,6 +1438,13 @@ TEST_F(OpenSslKeyHandlerTest, ImportNative_Symmetric_IsRawWithLengthChecks)
         ASSERT_FALSE(rejected.has_value()) << name << " accepted " << bad_size << " bytes";
         EXPECT_EQ(rejected.error(), common::DaemonErrorCode::kIncompatibleKeyType) << name;
     }
+
+    // HMAC has no fixed key length: a key shorter than the digest is raw material too.
+    const std::vector<std::uint8_t> hmac_key(20U, 0x0BU);
+    auto hmac = m_factory->ImportKey(SymmetricImport("HMAC-SHA256", hmac_key, std::nullopt));
+    ASSERT_TRUE(hmac.has_value()) << "HMAC-SHA256 error " << ErrorOf(hmac);
+    EXPECT_EQ(hmac.value()->GetHandle().key_size, hmac_key.size());
+    EXPECT_TRUE(hmac.value()->Release().has_value());
 }
 
 TEST_F(OpenSslKeyHandlerTest, ImportNative_PrivateDerAndPem_KeepPrivateHalf)

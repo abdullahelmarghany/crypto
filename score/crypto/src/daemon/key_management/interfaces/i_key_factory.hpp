@@ -159,7 +159,7 @@ class IKeyFactory
     ///   - the row must label a symmetric key (AES or HMAC secret): kInvalidArgument otherwise;
     ///   - request.format must be unset (native) or kRaw: kInvalidFormat otherwise;
     ///   - an AES key must be exactly as long as its variant (16, 24 or 32 bytes),
-    ///     and an HMAC key at least as long as its digest: kIncompatibleKeyType otherwise.
+    ///     and an HMAC key non-empty: kIncompatibleKeyType otherwise.
     [[nodiscard]] static score::crypto::Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode>
     ValidateSymmetricImport(const KeyImportRequest& request) noexcept;
 };

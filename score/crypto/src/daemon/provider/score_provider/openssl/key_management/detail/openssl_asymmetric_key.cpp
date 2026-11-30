@@ -15,12 +15,14 @@
 
 #include "score/crypto/src/daemon/provider/score_provider/openssl/key_management/detail/openssl_key_handle.hpp"
 
-#include <openssl/bio.h>     // BIO_new_mem_buf
-#include <openssl/crypto.h>  // OPENSSL_secure_clear_free
-#include <openssl/err.h>     // ERR_clear_error
-#include <openssl/evp.h>     // EVP_PKEY_CTX, EVP_PKEY_generate
-#include <openssl/pem.h>     // PEM_read_bio_ex
-#include <openssl/x509.h>    // d2i_AutoPrivateKey / d2i_PUBKEY
+#include <openssl/asn1.h>     // ASN1_get_object
+#include <openssl/bio.h>      // BIO_new_mem_buf
+#include <openssl/crypto.h>   // OPENSSL_secure_clear_free
+#include <openssl/decoder.h>  // OSSL_DECODER_CTX_new_for_pkey
+#include <openssl/err.h>      // ERR_clear_error
+#include <openssl/evp.h>      // EVP_PKEY_CTX, EVP_PKEY_generate
+#include <openssl/pem.h>      // PEM_read_bio_ex
+#include <openssl/x509.h>     // d2i_AutoPrivateKey / d2i_PUBKEY
 
 #include "score/mw/log/logging.h"
 
@@ -29,6 +31,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -40,10 +43,34 @@ namespace
 constexpr std::string_view kLogPrefix = "[OPENSSL_ASYMMETRIC_KEY] ";
 
 constexpr std::string_view kPemBeginMarker = "-----BEGIN ";
-constexpr std::string_view kPemPublicKeyLabel = "PUBLIC KEY";
+constexpr std::string_view kPemLineEnd = "-----";
 constexpr std::string_view kPemEncryptedPrivateKeyLabel = "ENCRYPTED PRIVATE KEY";
-/// PKCS#8 and the traditional SEC1 / PKCS#1 private-key labels.
-constexpr std::string_view kPemPrivateKeyLabels[] = {"PRIVATE KEY", "EC PRIVATE KEY", "RSA PRIVATE KEY"};
+
+/// A supported PEM label and the only DER structure its body may hold.
+///
+/// OpenSSL's key decoders fall back to other encodings of the same key, so the
+/// structure is also checked by the tags of the first two elements of its
+/// outer SEQUENCE, which tell the four structures apart:
+///   PKCS#8 PrivateKeyInfo       { INTEGER, SEQUENCE (AlgorithmIdentifier), ... }
+///   SEC1 ECPrivateKey           { INTEGER, OCTET STRING, ... }
+///   PKCS#1 RSAPrivateKey        { INTEGER, INTEGER, ... }
+///   SubjectPublicKeyInfo        { SEQUENCE (AlgorithmIdentifier), BIT STRING }
+struct PemKeyLabel
+{
+    std::string_view label;
+    const char* structure;  ///< OSSL_DECODER input structure.
+    const char* key_type;   ///< Key type the structure is bound to, or nullptr for any.
+    bool is_private;
+    int first_tag;
+    int second_tag;
+};
+
+constexpr PemKeyLabel kPemKeyLabels[] = {
+    {"PRIVATE KEY", "PrivateKeyInfo", nullptr, true, V_ASN1_INTEGER, V_ASN1_SEQUENCE},
+    {"EC PRIVATE KEY", "type-specific", "EC", true, V_ASN1_INTEGER, V_ASN1_OCTET_STRING},
+    {"RSA PRIVATE KEY", "type-specific", "RSA", true, V_ASN1_INTEGER, V_ASN1_INTEGER},
+    {"PUBLIC KEY", "SubjectPublicKeyInfo", nullptr, false, V_ASN1_SEQUENCE, V_ASN1_BIT_STRING},
+};
 
 constexpr std::string_view kPemWhitespace = " \t\r\n";
 
@@ -116,22 +143,140 @@ struct PemSecureFree
     return ParsedDerKey{std::move(pkey), has_private_half};
 }
 
+/// True when @p der is a SEQUENCE whose first two elements have the
+/// universal tags the label requires.
+bool HasOuterShape(const PemKeyLabel& kind, const unsigned char* der, std::size_t der_len) noexcept
+{
+    if (der_len > static_cast<std::size_t>(std::numeric_limits<long>::max()))
+    {
+        return false;
+    }
+    const unsigned char* cursor = der;
+    long content_len = 0;
+    int tag = 0;
+    int tag_class = 0;
+    const int outer = ASN1_get_object(&cursor, &content_len, &tag, &tag_class, static_cast<long>(der_len));
+    if (((outer & 0x80) != 0) || ((outer & V_ASN1_CONSTRUCTED) == 0) || (tag != V_ASN1_SEQUENCE) ||
+        (tag_class != V_ASN1_UNIVERSAL))
+    {
+        return false;
+    }
+    const unsigned char* const content_end = cursor + content_len;
+    for (const int expected : {kind.first_tag, kind.second_tag})
+    {
+        long element_len = 0;
+        const int element = ASN1_get_object(&cursor, &element_len, &tag, &tag_class, content_end - cursor);
+        if (((element & 0x80) != 0) || (tag != expected) || (tag_class != V_ASN1_UNIVERSAL))
+        {
+            return false;
+        }
+        cursor += element_len;
+    }
+    return true;
+}
+
+/// Returns the label of the BEGIN line that opens @p text after optional
+/// whitespace, or std::nullopt when the first line is not a complete BEGIN line.
+std::optional<std::string_view> LeadingPemLabel(std::string_view text) noexcept
+{
+    const std::size_t first = text.find_first_not_of(kPemWhitespace);
+    if (first == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    std::string_view line = text.substr(first);
+    const std::size_t eol = line.find('\n');
+    if (eol == std::string_view::npos)
+    {
+        return std::nullopt;
+    }
+    // Like PEM_read_bio_ex, ignore trailing whitespace (including CR) on the line.
+    line = line.substr(0U, line.find_last_not_of(kPemWhitespace, eol) + 1U);
+    if ((line.size() <= (kPemBeginMarker.size() + kPemLineEnd.size())) ||
+        (line.substr(0U, kPemBeginMarker.size()) != kPemBeginMarker) ||
+        (line.substr(line.size() - kPemLineEnd.size()) != kPemLineEnd))
+    {
+        return std::nullopt;
+    }
+    return line.substr(kPemBeginMarker.size(), line.size() - kPemBeginMarker.size() - kPemLineEnd.size());
+}
+
+/// Refuses every passphrase request, so an encrypted body is never decrypted.
+int RefusePassphrase(char* /*pass*/,
+                     std::size_t /*pass_size*/,
+                     std::size_t* /*pass_len*/,
+                     const OSSL_PARAM /*params*/[],
+                     void* /*arg*/)
+{
+    return 0;
+}
+
+/// Decodes a PEM body as exactly the DER structure its label names. Any other
+/// structure, an encrypted body or trailing bytes are refused.
+::score::crypto::Expected<ParsedDerKey, ::score::crypto::daemon::common::DaemonErrorCode>
+DecodePemBody(const PemKeyLabel& kind, const unsigned char* body, std::size_t body_len)
+{
+    using ::score::crypto::daemon::common::DaemonErrorCode;
+
+    if (!HasOuterShape(kind, body, body_len))
+    {
+        score::mw::log::LogError() << kLogPrefix << "ParsePemKey: body is not a " << std::string{kind.structure}
+                                   << " for PEM label '" << kind.label << "'";
+        return ::score::crypto::make_unexpected(DaemonErrorCode::kInvalidFormat);
+    }
+
+    EVP_PKEY* raw_pkey = nullptr;
+    const int selection = kind.is_private ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY;
+    const std::unique_ptr<OSSL_DECODER_CTX, decltype(&OSSL_DECODER_CTX_free)> dctx{
+        OSSL_DECODER_CTX_new_for_pkey(&raw_pkey, "DER", kind.structure, kind.key_type, selection, nullptr, nullptr),
+        &OSSL_DECODER_CTX_free};
+    if (!dctx || (OSSL_DECODER_CTX_set_passphrase_cb(dctx.get(), &RefusePassphrase, nullptr) != 1))
+    {
+        return ::score::crypto::make_unexpected(DaemonErrorCode::kAllocationFailed);
+    }
+
+    const unsigned char* cursor = body;
+    std::size_t remaining = body_len;
+    const bool decoded = OSSL_DECODER_from_data(dctx.get(), &cursor, &remaining) == 1;
+    EvpPkeyPtr pkey{raw_pkey};
+    if (!decoded || !pkey)
+    {
+        ERR_clear_error();
+        score::mw::log::LogError() << kLogPrefix << "ParsePemKey: body is not a " << std::string{kind.structure}
+                                   << " for PEM label '" << kind.label << "'";
+        return ::score::crypto::make_unexpected(DaemonErrorCode::kInvalidFormat);
+    }
+    if ((kind.key_type != nullptr) && (EVP_PKEY_is_a(pkey.get(), kind.key_type) != 1))
+    {
+        score::mw::log::LogError() << kLogPrefix << "ParsePemKey: PEM label '" << kind.label
+                                   << "' does not match the key type";
+        return ::score::crypto::make_unexpected(DaemonErrorCode::kInvalidFormat);
+    }
+    if (remaining != 0U)
+    {
+        score::mw::log::LogError() << kLogPrefix << "ParsePemKey: PEM body contains trailing data";
+        return ::score::crypto::make_unexpected(DaemonErrorCode::kInvalidFormat);
+    }
+    return ParsedDerKey{std::move(pkey), kind.is_private};
+}
+
 /// Parses exactly one unencrypted PEM block labelled PRIVATE KEY, EC PRIVATE KEY,
-/// RSA PRIVATE KEY or PUBLIC KEY; its label must agree with the DER body.
+/// RSA PRIVATE KEY or PUBLIC KEY; its body must be the structure the label names.
 ::score::crypto::Expected<ParsedDerKey, ::score::crypto::daemon::common::DaemonErrorCode> ParsePemBytes(
     const std::uint8_t* data,
     std::size_t size)
 {
     using ::score::crypto::daemon::common::DaemonErrorCode;
 
-    // PEM_read_bio skips any text before the BEGIN line; refuse it instead, so
-    // the input is exactly one PEM block with optional surrounding whitespace.
+    // PEM_read_bio skips any line before a well-formed BEGIN line, even one that
+    // starts with "-----BEGIN ". Require the first line to be a complete BEGIN
+    // line, so the input is exactly one PEM block with optional surrounding whitespace.
     const std::string_view text{
         reinterpret_cast<const char*>(data),  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         size};
     const std::size_t first = text.find_first_not_of(kPemWhitespace);
-    if ((first == std::string_view::npos) || (text.substr(first, kPemBeginMarker.size()) != kPemBeginMarker) ||
-        (size > static_cast<std::size_t>(std::numeric_limits<int>::max())))
+    const auto leading_label = LeadingPemLabel(text);
+    if (!leading_label.has_value() || (size > static_cast<std::size_t>(std::numeric_limits<int>::max())))
     {
         score::mw::log::LogError() << kLogPrefix << "ParsePemKey: input does not start with a PEM BEGIN line";
         return ::score::crypto::make_unexpected(DaemonErrorCode::kInvalidFormat);
@@ -174,33 +319,27 @@ struct PemSecureFree
     // legacy keys. No passphrase can be supplied through ImportKey, so
     // encrypted PEM of either kind is refused rather than decrypted.
     const std::string_view label{owned_name.get()};
+    if (label != leading_label.value())
+    {
+        score::mw::log::LogError() << kLogPrefix << "ParsePemKey: PEM block does not start at the first line";
+        return ::score::crypto::make_unexpected(DaemonErrorCode::kInvalidFormat);
+    }
     if ((owned_header && (owned_header.get()[0] != '\0')) || (label == kPemEncryptedPrivateKeyLabel))
     {
         score::mw::log::LogError() << kLogPrefix << "ParsePemKey: encrypted PEM keys are not supported";
         return ::score::crypto::make_unexpected(DaemonErrorCode::kInvalidFormat);
     }
 
-    const bool is_public_label = (label == kPemPublicKeyLabel);
-    const bool is_private_label = std::find(std::begin(kPemPrivateKeyLabels), std::end(kPemPrivateKeyLabels), label) !=
-                                  std::end(kPemPrivateKeyLabels);
-    if (!is_public_label && !is_private_label)
+    const auto* const kind =
+        std::find_if(std::begin(kPemKeyLabels), std::end(kPemKeyLabels), [label](const PemKeyLabel& known) {
+            return known.label == label;
+        });
+    if (kind == std::end(kPemKeyLabels))
     {
         score::mw::log::LogError() << kLogPrefix << "ParsePemKey: unsupported PEM label '" << label << "'";
         return ::score::crypto::make_unexpected(DaemonErrorCode::kInvalidFormat);
     }
-
-    auto parsed = ParseDerBytes(owned_body.get(), static_cast<std::size_t>(body_len));
-    if (!parsed.has_value())
-    {
-        return parsed;
-    }
-    if (parsed.value().has_private_half != is_private_label)
-    {
-        score::mw::log::LogError() << kLogPrefix << "ParsePemKey: PEM label '" << label
-                                   << "' does not match the encoded key";
-        return ::score::crypto::make_unexpected(DaemonErrorCode::kInvalidFormat);
-    }
-    return parsed;
+    return DecodePemBody(*kind, owned_body.get(), static_cast<std::size_t>(body_len));
 }
 }  // namespace
 

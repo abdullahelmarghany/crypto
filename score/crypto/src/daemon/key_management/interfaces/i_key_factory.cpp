@@ -163,11 +163,10 @@ IKeyFactory::ValidateSymmetricImport(const KeyImportRequest& request) noexcept
         return std::monostate{};
     }
 
-    // An HMAC key shorter than the digest caps the MAC's security strength below
-    // that of its hash (NIST SP 800-107r1), so the digest length is the floor.
-    // Longer keys are valid: HMAC hashes keys longer than one block.
-    const auto digest_size = ::score::crypto::daemon::common::LookupDigestSize(algorithm.hash);
-    if (!digest_size.has_value() || (request.key_data_size < digest_size.value()))
+    // HMAC accepts keys of any length (RFC 2104): shorter keys are zero-padded and
+    // longer ones hashed. The digest length is only a recommendation, so a non-empty
+    // key is valid; RFC 4231 test case 1 uses a 20-byte key for every SHA-2 HMAC.
+    if (request.key_data_size == 0U)
     {
         return score::crypto::make_unexpected(DaemonErrorCode::kIncompatibleKeyType);
     }

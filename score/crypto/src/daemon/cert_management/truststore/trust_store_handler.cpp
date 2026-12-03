@@ -357,6 +357,14 @@ score::crypto::Expected<CertObject::Sptr, Error> TrustStoreHandler::LoadCertific
     return std::move(loaded.value());
 }
 
+void TrustStoreHandler::OnCertificateWritten(CertSlotHandle slot)
+{
+    if (m_slot_manager)
+    {
+        m_slot_manager->OnCertificateWritten(slot);
+    }
+}
+
 void TrustStoreHandler::InvalidateSlotCaches(CertSlotHandle slot)
 {
     if (m_slot_manager)
@@ -964,11 +972,11 @@ score::crypto::Expected<std::monostate, Error> TrustStoreHandler::AddMember(cons
         // the caller was told was not added.
         const auto roll_back = [&] {
             static_cast<void>(target.handler->ClearSlot());
-            InvalidateSlotCaches(target.slot);
+            OnCertificateWritten(target.slot);
         };
 
         const auto stored = target.handler->StoreCertificate(*cert);
-        InvalidateSlotCaches(target.slot);
+        OnCertificateWritten(target.slot);
         if (!stored.has_value())
         {
             return score::crypto::make_unexpected(stored.error());
@@ -1095,7 +1103,7 @@ score::crypto::Expected<std::monostate, Error> TrustStoreHandler::RemoveMember(c
             continue;
         }
         const auto cleared = target.handler->ClearSlot();
-        InvalidateSlotCaches(target.slot);
+        OnCertificateWritten(target.slot);
         if (!cleared.has_value())
         {
             return score::crypto::make_unexpected(cleared.error());

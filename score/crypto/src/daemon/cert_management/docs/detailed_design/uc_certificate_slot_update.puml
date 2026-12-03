@@ -17,7 +17,6 @@ autonumber
 hide footbox
 skinparam shadowing false
 skinparam defaultFontName Arial
-skinparam ParticipantPadding 18
 skinparam sequenceMessageAlign center
 
 actor Application as App
@@ -44,7 +43,7 @@ else write allowed
   SlotManager -> Backend : StoreCertificate(cert)
   Backend -> Backend : write certificate and descriptor,\ndiscard the CRL of the previous certificate
   Backend --> SlotManager : success or error
-  SlotManager -> SlotManager : invalidate certificate and CRL cache entries,\nadvance slot generation
+  SlotManager -> SlotManager : advance the certificate revision,\ninvalidate certificate and CRL cache entries
   SlotManager --> Service : result
 
   Service -> TrustManager : NotifySlotChanged(slot)

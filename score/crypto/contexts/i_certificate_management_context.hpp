@@ -91,7 +91,9 @@ class ICertificateManagementContext : public IContext
     /// @param cert_data PEM bundle or concatenated DER certificate data
     /// @param format Encoding format of the data
     /// @return Ordered vector of guards (first = first certificate in the data).
-    ///         Each guard owns one daemon-assigned ephemeral resource.
+    ///         Each guard owns one daemon-assigned ephemeral resource. On an error no certificate of the data
+    ///         stays registered; kInsufficientBufferSize means the data holds more certificates than one call
+    ///         returns, and smaller parts can be parsed separately.
     virtual score::Result<std::vector<CryptoResourceGuard>> ParseCertificates(score::cpp::span<const uint8_t> cert_data,
                                                                               FormatType format) = 0;
 
@@ -116,12 +118,16 @@ class ICertificateManagementContext : public IContext
     /// An existing certificate in the target slot is replaced. The daemon uses
     /// the session-scoped CRL associated with the source certificate when present;
     /// otherwise it uses the persistent CRL associated with the source slot, if any.
-    /// If no associated CRL is available, the certificate is saved without a CRL.
+    /// The CRL is validated against the certificate before anything is stored; a CRL
+    /// the certificate did not issue is treated as absent. If no CRL issued by the
+    /// certificate is available, the certificate is saved without a CRL.
     ///
-    /// No CRL re-validation occurs — the daemon reuses the CRL it already accepted.
-    /// Propagating that CRL is a slot persistence operation, not a CRL import.
-    /// This operation is not atomic: the certificate may already have been stored
-    /// if propagating its CRL subsequently fails.
+    /// The CRL is the one available at save time. To keep a certificate with its
+    /// slot CRL, save it before that slot is overwritten; otherwise a matching CRL
+    /// can be attached with a session-scoped ImportCrl before saving.
+    /// This operation is not atomic. If propagating the CRL fails, the certificate
+    /// may already be stored and the slot's previous CRL removed; the slot's state
+    /// can be inspected with ICryptoContext::GetCertSlotObject().
     ///
     /// @param cert Source certificate handle (type = kCertificate or kCertSlot).
     /// @param target_slot Target persistent certificate slot (type = kCertSlot).
@@ -159,7 +165,7 @@ class ICertificateManagementContext : public IContext
     ///
     /// Call this before ConvertCertificateFormat() to allocate a correctly-sized buffer.
     ///
-    /// @param input Certificate data in the source format
+    /// @param input Single certificate in the source format
     /// @param input_format Format of the input data
     /// @param output_format Desired output format
     /// @return Required buffer size in bytes
@@ -167,11 +173,11 @@ class ICertificateManagementContext : public IContext
                                                                    FormatType input_format,
                                                                    FormatType output_format) = 0;
 
-    /// @brief Converts certificate data between DER and PEM formats.
+    /// @brief Converts one certificate between DER and PEM formats.
     ///
     /// Call GetConvertedCertificateSize() first to allocate the output buffer.
     ///
-    /// @param input Certificate data in the source format
+    /// @param input Single certificate in the source format
     /// @param input_format Format of the input data
     /// @param output_format Desired output format
     /// @param output Caller-supplied buffer; must be at least GetConvertedCertificateSize() bytes

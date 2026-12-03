@@ -17,7 +17,6 @@ autonumber
 hide footbox
 skinparam shadowing false
 skinparam defaultFontName Arial
-skinparam ParticipantPadding 18
 skinparam sequenceMessageAlign center
 
 actor Application as App
@@ -69,7 +68,7 @@ else authorized
     StoreHandler -> StoreHandler : find an empty exclusive-mutable slot
     alt empty owned slot available (state kEmpty)
       StoreHandler -> Backend : StoreCertificate(slot, cert)
-      StoreHandler -> SlotManager : InvalidateSlotCaches(slot)
+      StoreHandler -> SlotManager : OnCertificateWritten(slot)
       opt CRL supplied
         StoreHandler -> Backend : StoreCrl(slot, CrlData), rollback on failure
       end

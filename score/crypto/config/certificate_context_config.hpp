@@ -24,10 +24,9 @@ namespace crypto
 
 /// @brief Configuration for certificate management context creation.
 ///
-/// Provider is optional — certificate operations use the provider
-/// associated with each certificate's storage or the signing key's
-/// primary_provider as appropriate. Setting a provider explicitly
-/// scopes all certificate operations to that provider.
+/// The context is served by the daemon's certificate management, not by a
+/// provider. Context creation fails with kProviderNotAvailable when a provider
+/// type other than kDefault is requested.
 ///
 /// @par Example
 /// @code

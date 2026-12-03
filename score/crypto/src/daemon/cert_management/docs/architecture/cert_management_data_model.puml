@@ -67,9 +67,9 @@ package "Daemon-lifetime owners and caches" {
   class CertSlotManager #DCEBFA {
     handler per slot
     SlotCache per slot:
-      certificate (weak) + generation
+      certificate (weak) + invalidation count, revision
       CRL state (presence, metadata; strong)
-      CRL snapshot (weak) + generation
+      CRL snapshot (weak) + invalidation count
   }
   class "ICertSlotHandler\n(file-backed, CRL handler)" as SlotHandler #DCEBFA
   class TrustStoreManager #DCEBFA {
@@ -137,10 +137,11 @@ CertEntry o-- "0..1" CrlData : session CRL,\nnever persisted
 
 note bottom of CertSlotManager
   Caches slot content: the certificate and the CRL snapshot are held
-  weakly, the CRL state strongly. A write through the daemon
-  invalidates the slot's certificate and CRL entries and advances
-  their generations, so a load that overlapped its own invalidation
-  is not cached.
+  weakly, the CRL state strongly. Each invalidation increments the
+  invalidation count of the invalidated entry, so a load that
+  overlapped it is not cached. The certificate revision advances only with a
+  certificate write; a CRL is stored only with the revision of the
+  certificate it was validated against.
 end note
 
 note bottom of TrustStoreHandler

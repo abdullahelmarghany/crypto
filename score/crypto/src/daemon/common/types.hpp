@@ -279,6 +279,12 @@ struct ProviderTypePreference final
 {
     CryptoProviderType primary;                  ///< Preferred provider type.
     std::optional<CryptoProviderType> fallback;  ///< Alternative provider type the client accepts, if any.
+
+    /// @brief Whether the client requested no provider type: the default type and no fallback.
+    [[nodiscard]] bool IsDefault() const noexcept
+    {
+        return (primary == CryptoProviderType::DEFAULT) && !fallback.has_value();
+    }
 };
 
 inline CryptoProviderType CryptoProviderTypeFromString(const std::string& typeStr)

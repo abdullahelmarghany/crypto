@@ -38,6 +38,9 @@ namespace score::crypto::daemon::provider::cert_management
 /// management export. All other cert operations (verification, CSR generation,
 /// and public-key extraction) are performed inside certificate context handlers
 /// created by ICryptoHandlerFactory.
+///
+/// An implementation may read its input more than once. A caller that retains the result passes memory that does
+/// not change during the call.
 class ICertParser
 {
   public:
@@ -97,8 +100,9 @@ class ICertParser
     /// @param issuer_cert_size    Number of bytes available at @p issuer_cert_data.
     /// @param issuer_cert_format  Encoding format of the issuer certificate.
     /// @return Metadata from the validated CRL. Optional timestamps and
-    ///         cRLNumber are zero when their fields are absent, or an error if
-    ///         parsing, issuer matching, or signature verification fails.
+    ///         cRLNumber are zero when their fields are absent. kInternalError if
+    ///         the check cannot be performed; any other error means the CRL fails
+    ///         parsing, issuer matching, or signature verification.
     [[nodiscard]] virtual score::crypto::Expected<score::crypto::CrlMetadata, common::DaemonErrorCode> ValidateCrl(
         const score::crypto::daemon::cert_management::CrlData& crl,
         const std::uint8_t* issuer_cert_data,

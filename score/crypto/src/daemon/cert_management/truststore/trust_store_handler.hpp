@@ -287,6 +287,10 @@ class TrustStoreHandler final : public ITrustStoreHandler
     /// @return The certificate, the slot manager's empty-slot error, or the load error.
     [[nodiscard]] score::crypto::Expected<CertObject::Sptr, score::crypto::daemon::common::DaemonErrorCode>
     LoadCertificateCached(CertSlotHandle slot);
+    /// Record a write to the slot's certificate with the slot manager. Does nothing when the store has no
+    /// slot manager.
+    /// @param slot Slot whose certificate was written.
+    void OnCertificateWritten(CertSlotHandle slot);
     /// Evict the slot's certificate and CRL state from the slot manager's caches. Does nothing when the
     /// store has no slot manager.
     /// @param slot Slot whose cached state is evicted.

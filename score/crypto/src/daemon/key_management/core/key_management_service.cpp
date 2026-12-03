@@ -295,6 +295,31 @@ Expected<SlotResolution, score::crypto::daemon::common::DaemonErrorCode> KeyMana
 }
 
 // ---------------------------------------------------------------------------
+// GetSlotHandler
+// ---------------------------------------------------------------------------
+
+Expected<IKeySlotHandler::Sptr, score::crypto::daemon::common::DaemonErrorCode> KeyManagementService::GetSlotHandler(
+    const common::ProviderId& provider_id,
+    const KeySlotConfig& slot_config)
+{
+    auto provider = m_provider_manager ? m_provider_manager->GetProvider(provider_id) : nullptr;
+    if (!provider)
+    {
+        score::mw::log::LogError() << LOG_PREFIX << "GetSlotHandler: provider '" << provider_id << "' not available";
+        return score::crypto::make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kProviderNotAvailable);
+    }
+
+    auto slot_handler = provider->GetKeySlotHandler(slot_config);
+    if (!slot_handler)
+    {
+        score::mw::log::LogError() << LOG_PREFIX << "GetSlotHandler: provider '" << provider_id
+                                   << "' does not support slot operations";
+        return score::crypto::make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kUnsupportedOperation);
+    }
+    return slot_handler;
+}
+
+// ---------------------------------------------------------------------------
 // ResolveKeyForOperation
 // ---------------------------------------------------------------------------
 
@@ -459,6 +484,7 @@ Expected<KeyBindingResult, score::crypto::daemon::common::DaemonErrorCode> KeyMa
         auto primary_prov_res = m_slot_registry->GetPrimaryProviderId(slot_handle);
         if (!primary_prov_res.has_value())
         {
+            // None of the slot's configured providers is registered.
             score::mw::log::LogError() << LOG_PREFIX << "BindKeyToContext: no primary provider for slot "
                                        << key_node_id;
             return score::crypto::make_unexpected(
@@ -476,26 +502,15 @@ Expected<KeyBindingResult, score::crypto::daemon::common::DaemonErrorCode> KeyMa
                 score::crypto::daemon::common::DaemonErrorCode::kUnsupportedOperation);
         }
 
-        auto slot_provider = m_provider_manager->GetProvider(slot_provider_id);
-        if (!slot_provider)
+        auto slot_handler = GetSlotHandler(slot_provider_id, *slot_config);
+        if (!slot_handler.has_value())
         {
-            score::mw::log::LogError() << LOG_PREFIX << "BindKeyToContext: provider '" << slot_provider_id
-                                       << "' not found";
-            return score::crypto::make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kInternalError);
-        }
-
-        auto slot_handler = slot_provider->GetKeySlotHandler(*slot_config);
-        if (!slot_handler)
-        {
-            score::mw::log::LogError() << LOG_PREFIX << "BindKeyToContext: provider '" << slot_provider_id
-                                       << "' does not support slot operations";
-            return score::crypto::make_unexpected(
-                score::crypto::daemon::common::DaemonErrorCode::kUnsupportedOperation);
+            return score::crypto::make_unexpected(slot_handler.error());
         }
 
         // Load (or reuse) key material; ref node parented under context.
-        auto ref_result =
-            LoadOrShare({client_id, context_node_id, slot_provider_id, slot_handle}, *slot_handler, *slot_config);
+        auto ref_result = LoadOrShare(
+            {client_id, context_node_id, slot_provider_id, slot_handle}, *slot_handler.value(), *slot_config);
         if (!ref_result.has_value())
         {
             score::mw::log::LogError() << LOG_PREFIX << "BindKeyToContext: LoadOrShare failed for" << key_node_id;

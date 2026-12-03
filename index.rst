@@ -81,7 +81,7 @@ and analyses for the individual components of the Crypto module.
    :colwidths: 25,35,15,15,15
    :sort: title
 
-.. _quick-start-building-testing:
+.. _crypto-quick-start-building-testing:
 
 Quick Start - Building and Testing
 -----------------------------------

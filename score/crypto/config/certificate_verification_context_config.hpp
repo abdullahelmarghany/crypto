@@ -28,9 +28,9 @@ namespace crypto
 
 /// @brief Configuration for certificate verification context creation.
 ///
-/// Provider is optional — certificate verification uses the provider
-/// associated with the certificate's signing key. Setting a provider
-/// explicitly scopes the verification to that provider.
+/// Provider is optional. When none is set, the daemon selects a provider
+/// that supports certificate verification. Setting a provider explicitly
+/// scopes the verification to that provider.
 ///
 /// An optional default RevocationCheckPolicy can be set at config time;
 /// it can be overridden per-verification via SetRevocationCheckPolicy()

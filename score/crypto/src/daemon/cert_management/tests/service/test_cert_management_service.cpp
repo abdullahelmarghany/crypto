@@ -25,18 +25,25 @@
 //   - Slot resolution and cert load via the executor call sequence
 //     (ResolveCertSlotNode → ResolveCertSlotHandle → Load)
 //   - ResolveCertObject round-trip
-//   - Cert node release and subsequent unresolvability
+//   - Cert node release and subsequent unresolvability; slot and trust-store nodes are not released
 //   - Load creates independent CertEntries per client; shared CertObject bytes
 //     avoid repeated disk reads (certificate cache in CertSlotManager)
 //   - Mediator-style client cleanup isolates clients — purging one leaves the other intact
 //   - UpdateSlot/ClearSlot propagate through the TrustStoreManager anchor cache
+//   - A slot CRL is stored only with the revision of the certificate the slot holds
+//   - Public-key query writes the key only for the fingerprint the caller presents;
+//     a mismatch is refused and the caller's buffer is left unchanged
 
 #include "score/crypto/src/daemon/cert_management/core/cert_entry.hpp"
 #include "score/crypto/src/daemon/cert_management/core/cert_management_service.hpp"
+#include "score/crypto/src/daemon/cert_management/query/get_certificate_public_key_query.hpp"
 #include "score/crypto/src/daemon/cert_management/slot/cert_slot_manager.hpp"
 #include "score/crypto/src/daemon/cert_management/slot/slot_handler_factory.hpp"
 #include "score/crypto/src/daemon/cert_management/truststore/trust_store_manager.hpp"
+#include "score/crypto/src/daemon/common/daemon_error.hpp"
 #include "score/crypto/src/daemon/common/storage/kv/kv_deployment_writer.hpp"
+#include "score/crypto/src/daemon/common/types.hpp"
+#include "score/crypto/src/daemon/control_plane/control_protocol.h"
 #include "score/crypto/src/daemon/data_manager/data_manager.hpp"
 #include "score/crypto/src/daemon/provider/cert_management/i_cert_parser.hpp"
 #include "score/crypto/src/daemon/provider/provider_manager.hpp"
@@ -45,6 +52,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -65,6 +73,7 @@ namespace provider = score::crypto::daemon::provider;
 namespace common = score::crypto::daemon::common;
 namespace openssl_ns = score::crypto::daemon::provider::score_provider::openssl;
 namespace storage = score::crypto::daemon::common::storage;
+namespace protocol = score::crypto::daemon::control_plane::protocol;
 
 class TestParserProvider final : public provider::IProvider
 {
@@ -215,6 +224,14 @@ class CertManagementServiceTest : public ::testing::Test
         return result.value();
     }
 
+    // Revision of the fixture slot's current certificate, which a CRL validated against it is stored with.
+    cert::CertificateRevision CurrentRevision()
+    {
+        cert::CertificateRevision revision{};
+        EXPECT_TRUE(m_slot_manager->LoadCertificate(m_slot_handle, kClientA, &revision).has_value());
+        return revision;
+    }
+
     std::filesystem::path m_dir;
     std::filesystem::path m_cert_path;
     std::filesystem::path m_cert_updated_path;
@@ -283,6 +300,55 @@ TEST_F(CertManagementServiceTest, ReleaseCertificate_NodeBecomesUnresolvable)
 TEST_F(CertManagementServiceTest, ReleaseCertificate_UnknownNodeId_ReturnsError)
 {
     EXPECT_FALSE(m_service->ReleaseCertificate(kClientA, 999U).has_value());
+}
+
+TEST_F(CertManagementServiceTest, ReleaseCertificate_CertSlotNode_IsRefusedAndSlotStaysResolvable)
+{
+    RecordProperty("PartiallyVerifies", "comp_req__crypto_cert_management__slots");
+    RecordProperty("Description",
+                   "Refuses to release a certificate-slot node; the slot keeps resolving to the same node.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+
+    const auto slot_node_id = m_service->ResolveCertSlotNode(std::string{kAppResource}, kClientA);
+    ASSERT_TRUE(slot_node_id.has_value());
+
+    const auto released = m_service->ReleaseCertificate(kClientA, slot_node_id.value());
+    ASSERT_FALSE(released.has_value());
+    EXPECT_EQ(released.error(), common::DaemonErrorCode::kInvalidResourceId);
+
+    EXPECT_TRUE(m_service->ResolveCertSlotHandle(kClientA, slot_node_id.value()).has_value());
+    const auto resolved_again = m_service->ResolveCertSlotNode(std::string{kAppResource}, kClientA);
+    ASSERT_TRUE(resolved_again.has_value());
+    EXPECT_EQ(resolved_again.value(), slot_node_id.value());
+}
+
+TEST_F(CertManagementServiceTest, ReleaseCertificate_TrustStoreNode_IsRefusedAndStoreStaysResolvable)
+{
+    RecordProperty("PartiallyVerifies", "comp_req__crypto_cert_management__slots");
+    RecordProperty("Description",
+                   "Refuses to release a trust-store node; the trust store keeps resolving to the same node.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+
+    cert::TrustStoreConfig ts_cfg;
+    ts_cfg.store_name = "test-roots";
+    ts_cfg.members.push_back(
+        cert::TrustStoreMemberConfig{std::string{kSlotName}, cert::TrustStoreMemberKind::kSharedStatic});
+    ASSERT_TRUE(m_trust_store_manager->Load({ts_cfg}, m_registry, m_slot_manager).has_value());
+    m_trust_store_manager->RegisterAppResource(0U, "roots", "test-roots");
+
+    const auto ts_node_id = m_service->ResolveTrustStoreNode("roots", kClientA);
+    ASSERT_TRUE(ts_node_id.has_value());
+
+    const auto released = m_service->ReleaseCertificate(kClientA, ts_node_id.value());
+    ASSERT_FALSE(released.has_value());
+    EXPECT_EQ(released.error(), common::DaemonErrorCode::kInvalidResourceId);
+
+    EXPECT_TRUE(m_service->ResolveTrustStoreHandle(kClientA, ts_node_id.value()).has_value());
+    const auto resolved_again = m_service->ResolveTrustStoreNode("roots", kClientA);
+    ASSERT_TRUE(resolved_again.has_value());
+    EXPECT_EQ(resolved_again.value(), ts_node_id.value());
 }
 
 // ---------------------------------------------------------------------------
@@ -675,7 +741,8 @@ TEST_F(CertManagementServiceTest, ResolveCertObjectWithCrlMetadata_SlotHasPersis
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, slot_metadata})
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, slot_metadata},
+                                 CurrentRevision())
                     .has_value());
 
     const auto resolved = m_service->ResolveCertObjectWithCrlMetadata(kClientA, result.node_id);
@@ -696,7 +763,8 @@ TEST_F(CertManagementServiceTest, ResolveCertObjectWithCrlMetadata_SessionCrlPre
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{slot_crl_bytes, score::crypto::FormatType::kDer, slot_metadata})
+                                 cert::CrlData{slot_crl_bytes, score::crypto::FormatType::kDer, slot_metadata},
+                                 CurrentRevision())
                     .has_value());
 
     // ...but attach a *different* session-scoped CRL to this entry.
@@ -743,7 +811,8 @@ TEST_F(CertManagementServiceTest, ResolveCertObjectWithCrlMetadata_SlotNodeNotYe
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, slot_metadata})
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, slot_metadata},
+                                 CurrentRevision())
                     .has_value());
 
     // Resolve the bare slot node (kCertSlot), never Load()-ed into a CertEntry.
@@ -792,7 +861,8 @@ TEST_F(CertManagementServiceTest, ResolveCrl_SlotHasPersistedCrl_NoSessionCrl_Re
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, slot_metadata})
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, slot_metadata},
+                                 CurrentRevision())
                     .has_value());
 
     const auto resolved = m_service->ResolveCrlData(kClientA, result.node_id);
@@ -814,7 +884,8 @@ TEST_F(CertManagementServiceTest, ResolveCrl_SessionCrlPresent_TakesPrecedenceOv
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{slot_crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x11U)})
+                                 cert::CrlData{slot_crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x11U)},
+                                 CurrentRevision())
                     .has_value());
 
     // ...but attach a session-scoped CRL to this entry.
@@ -864,7 +935,8 @@ TEST_F(CertManagementServiceTest, ResolveCrl_BareSlotNodeNotYetLoaded_ReadsCrlFr
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x33U)})
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x33U)},
+                                 CurrentRevision())
                     .has_value());
 
     const auto slot_node_id = m_service->ResolveCertSlotNode(std::string{kAppResource}, kClientA);
@@ -920,10 +992,12 @@ TEST_F(CertManagementServiceTest, UpdateSlot_Crl_NotifiesTrustStoreCrlCache)
 
     const std::vector<std::uint8_t> crl_bytes{0xC0U, 0xC1U, 0xC2U};
     const auto metadata = MakeCrlMetadata(0x44U);
-    ASSERT_TRUE(
-        m_service
-            ->UpdateSlot(m_slot_handle, kClientA, cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, metadata})
-            .has_value());
+    ASSERT_TRUE(m_service
+                    ->UpdateSlot(m_slot_handle,
+                                 kClientA,
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, metadata},
+                                 CurrentRevision())
+                    .has_value());
 
     // No manual notify call — the service must have pushed it already.
     const auto crls = store->GetCrls().value();
@@ -959,7 +1033,8 @@ TEST_F(CertManagementServiceTest, ClearSlotCrl_NotifiesTrustStoreCrlCache)
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x55U)})
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x55U)},
+                                 CurrentRevision())
                     .has_value());
     ASSERT_EQ(store->GetCrls().value().size(), 1U);
 
@@ -989,7 +1064,8 @@ TEST_F(CertManagementServiceTest, CrlCache_StaysConsistentAcrossImportDeleteAndR
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes_1, score::crypto::FormatType::kDer, metadata_1})
+                                 cert::CrlData{crl_bytes_1, score::crypto::FormatType::kDer, metadata_1},
+                                 CurrentRevision())
                     .has_value());
 
     ASSERT_TRUE(slot_manager->HasCrl(m_slot_handle, kClientA).value());
@@ -1004,7 +1080,8 @@ TEST_F(CertManagementServiceTest, CrlCache_StaysConsistentAcrossImportDeleteAndR
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes_2, score::crypto::FormatType::kPem, metadata_2})
+                                 cert::CrlData{crl_bytes_2, score::crypto::FormatType::kPem, metadata_2},
+                                 CurrentRevision())
                     .has_value());
 
     read_metadata = slot_manager->GetCrlMetadata(m_slot_handle, kClientA);
@@ -1033,7 +1110,8 @@ TEST_F(CertManagementServiceTest, CrlCache_InvalidatedByCertificateUpdate)
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x88U)})
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x88U)},
+                                 CurrentRevision())
                     .has_value());
     ASSERT_TRUE(slot_manager->HasCrl(m_slot_handle, kClientA).value());
 
@@ -1050,6 +1128,119 @@ TEST_F(CertManagementServiceTest, CrlCache_InvalidatedByCertificateUpdate)
     const auto snapshot = slot_manager->LoadCrlData(m_slot_handle, kClientA);
     ASSERT_TRUE(snapshot.has_value());
     EXPECT_EQ(snapshot.value(), nullptr);
+}
+
+TEST_F(CertManagementServiceTest, SlotCrl_ValidatedAgainstReplacedCertificate_IsRefused)
+{
+    RecordProperty("PartiallyVerifies", "comp_req__crypto_cert_management__persistence");
+    RecordProperty("Description",
+                   "Refuses to store a CRL validated against a certificate that the slot no longer holds.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+
+    auto* slot_manager = m_service->GetSlotManager().get();
+    ASSERT_NE(slot_manager, nullptr);
+
+    // The CRL is validated against the slot's current certificate ...
+    const auto issuer_revision = CurrentRevision();
+
+    // ... which another write replaces before the CRL is stored.
+    std::ifstream file(m_cert_updated_path, std::ios::binary);
+    ASSERT_TRUE(file.is_open());
+    const std::vector<std::uint8_t> updated_bytes{std::istreambuf_iterator<char>(file), {}};
+    auto parsed_updated =
+        m_parser->ParseCertificate(updated_bytes.data(), updated_bytes.size(), score::crypto::FormatType::kPem);
+    ASSERT_TRUE(parsed_updated.has_value());
+    ASSERT_TRUE(m_service->UpdateSlot(m_slot_handle, kClientA, **parsed_updated).has_value());
+
+    const std::vector<std::uint8_t> crl_bytes{0x01U, 0x02U};
+    const auto stored =
+        m_service->UpdateSlot(m_slot_handle,
+                              kClientA,
+                              cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x66U)},
+                              issuer_revision);
+    ASSERT_FALSE(stored.has_value());
+    EXPECT_EQ(stored.error(), common::DaemonErrorCode::kResourceBusy);
+
+    ASSERT_TRUE(slot_manager->HasCrl(m_slot_handle, kClientA).has_value());
+    EXPECT_FALSE(slot_manager->HasCrl(m_slot_handle, kClientA).value());
+}
+
+TEST_F(CertManagementServiceTest, SlotCrl_WithRevisionOfStoredCertificate_IsStored)
+{
+    RecordProperty("PartiallyVerifies", "comp_req__crypto_cert_management__persistence");
+    RecordProperty("Description", "Stores a CRL with the revision reported by the certificate write it follows.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+
+    auto* slot_manager = m_service->GetSlotManager().get();
+    ASSERT_NE(slot_manager, nullptr);
+
+    std::ifstream file(m_cert_updated_path, std::ios::binary);
+    ASSERT_TRUE(file.is_open());
+    const std::vector<std::uint8_t> updated_bytes{std::istreambuf_iterator<char>(file), {}};
+    auto parsed_updated =
+        m_parser->ParseCertificate(updated_bytes.data(), updated_bytes.size(), score::crypto::FormatType::kPem);
+    ASSERT_TRUE(parsed_updated.has_value());
+    cert::CertificateRevision stored_revision{};
+    ASSERT_TRUE(m_service->UpdateSlot(m_slot_handle, kClientA, **parsed_updated, &stored_revision).has_value());
+
+    // The revision reported by the write is the one a later read of the stored certificate reports.
+    EXPECT_EQ(stored_revision, CurrentRevision());
+
+    const std::vector<std::uint8_t> crl_bytes{0x01U, 0x02U};
+    ASSERT_TRUE(m_service
+                    ->UpdateSlot(m_slot_handle,
+                                 kClientA,
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x77U)},
+                                 stored_revision)
+                    .has_value());
+    ASSERT_TRUE(slot_manager->HasCrl(m_slot_handle, kClientA).has_value());
+    EXPECT_TRUE(slot_manager->HasCrl(m_slot_handle, kClientA).value());
+}
+
+TEST_F(CertManagementServiceTest, SlotCrl_SlotInTrustStores_WithRevisionOfStoredCertificate_IsStored)
+{
+    RecordProperty("PartiallyVerifies", "comp_req__crypto_cert_management__persistence");
+    RecordProperty("Description",
+                   "Stores a CRL with the revision reported by the certificate write it follows when the slot is a "
+                   "member of trust stores.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+
+    std::vector<cert::TrustStoreConfig> ts_cfgs(2U);
+    ts_cfgs[0].store_name = "test-roots";
+    ts_cfgs[1].store_name = "test-roots-other";
+    for (auto& ts_cfg : ts_cfgs)
+    {
+        ts_cfg.members.push_back(
+            cert::TrustStoreMemberConfig{std::string{kSlotName}, cert::TrustStoreMemberKind::kSharedStatic});
+    }
+    ASSERT_TRUE(m_trust_store_manager->Load(ts_cfgs, m_registry, m_slot_manager).has_value());
+    const auto ts_handle = m_trust_store_manager->ResolveByName("test-roots").value();
+    ASSERT_TRUE(m_trust_store_manager->AddRef(ts_handle, kClientA).has_value());
+
+    auto* slot_manager = m_service->GetSlotManager().get();
+    ASSERT_NE(slot_manager, nullptr);
+
+    std::ifstream file(m_cert_updated_path, std::ios::binary);
+    ASSERT_TRUE(file.is_open());
+    const std::vector<std::uint8_t> updated_bytes{std::istreambuf_iterator<char>(file), {}};
+    auto parsed_updated =
+        m_parser->ParseCertificate(updated_bytes.data(), updated_bytes.size(), score::crypto::FormatType::kPem);
+    ASSERT_TRUE(parsed_updated.has_value());
+    cert::CertificateRevision stored_revision{};
+    ASSERT_TRUE(m_service->UpdateSlot(m_slot_handle, kClientA, **parsed_updated, &stored_revision).has_value());
+
+    const std::vector<std::uint8_t> crl_bytes{0x01U, 0x02U};
+    ASSERT_TRUE(m_service
+                    ->UpdateSlot(m_slot_handle,
+                                 kClientA,
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x78U)},
+                                 stored_revision)
+                    .has_value());
+    ASSERT_TRUE(slot_manager->HasCrl(m_slot_handle, kClientA).has_value());
+    EXPECT_TRUE(slot_manager->HasCrl(m_slot_handle, kClientA).value());
 }
 
 TEST_F(CertManagementServiceTest, CrlSnapshot_NullWhenSlotHasNoCrl)
@@ -1069,7 +1260,8 @@ TEST_F(CertManagementServiceTest, CrlSnapshot_SharedBetweenReadersAndReplacedByI
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes_1, score::crypto::FormatType::kDer, MakeCrlMetadata(0x11U)})
+                                 cert::CrlData{crl_bytes_1, score::crypto::FormatType::kDer, MakeCrlMetadata(0x11U)},
+                                 CurrentRevision())
                     .has_value());
 
     const auto first = slot_manager->LoadCrlData(m_slot_handle, kClientA);
@@ -1084,7 +1276,8 @@ TEST_F(CertManagementServiceTest, CrlSnapshot_SharedBetweenReadersAndReplacedByI
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes_2, score::crypto::FormatType::kPem, metadata_2})
+                                 cert::CrlData{crl_bytes_2, score::crypto::FormatType::kPem, metadata_2},
+                                 CurrentRevision())
                     .has_value());
 
     const auto replaced = slot_manager->LoadCrlData(m_slot_handle, kClientA);
@@ -1107,10 +1300,12 @@ TEST_F(CertManagementServiceTest, CrlSnapshot_AgreesWithMetadataQueries)
     auto slot_manager = m_service->GetSlotManager();
     const auto metadata = MakeCrlMetadata(0x33U);
     const std::vector<std::uint8_t> crl_bytes{0x01U};
-    ASSERT_TRUE(
-        m_service
-            ->UpdateSlot(m_slot_handle, kClientA, cert::CrlData{crl_bytes, score::crypto::FormatType::kPem, metadata})
-            .has_value());
+    ASSERT_TRUE(m_service
+                    ->UpdateSlot(m_slot_handle,
+                                 kClientA,
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kPem, metadata},
+                                 CurrentRevision())
+                    .has_value());
 
     const auto snapshot = slot_manager->LoadCrlData(m_slot_handle, kClientA);
     ASSERT_TRUE(snapshot.has_value());
@@ -1134,12 +1329,103 @@ TEST_F(CertManagementServiceTest, CrlImport_KeepsCachedCertificate)
     ASSERT_TRUE(m_service
                     ->UpdateSlot(m_slot_handle,
                                  kClientA,
-                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x99U)})
+                                 cert::CrlData{crl_bytes, score::crypto::FormatType::kDer, MakeCrlMetadata(0x99U)},
+                                 CurrentRevision())
                     .has_value());
 
     const auto second = slot_manager->LoadCertificate(m_slot_handle, kClientA);
     ASSERT_TRUE(second.has_value());
     EXPECT_EQ(second.value().get(), first.value().get());
+}
+
+// Runs GET_CERTIFICATE_PUBLIC_KEY for the certificate at node_id as client_id. handled receives the query's result.
+auto RunPublicKeyQuery(const cert::CertManagementService::Sptr& service,
+                       dm::ClientId client_id,
+                       std::uint64_t node_id,
+                       score::crypto::span<const std::uint8_t> fingerprint,
+                       score::crypto::span<std::uint8_t> output,
+                       bool& handled)
+{
+    cert::query::GetCertificatePublicKeyQuery query{service};
+    protocol::ControlRequest request{};
+    request.client_id = client_id;
+    protocol::SingleOperationRequest operation{};
+    operation.parameters = common::RequestParameters{node_id, fingerprint, output};
+    protocol::OperationResponseBuilder builder;
+    handled = query.Handle(request, operation, builder);
+    return builder.build();
+}
+
+// The public-key query writes the key of the certificate the snapshot describes, and nothing else.
+TEST_F(CertManagementServiceTest, PublicKeyQueryWritesKeyForMatchingFingerprint)
+{
+    RecordProperty("PartiallyVerifies", "comp_req__crypto_cert_mgmt__public_key_export");
+    RecordProperty("Description", "Writes the public key of the certificate whose fingerprint the caller presents.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+    const auto loaded = LoadCert(kClientA);
+    ASSERT_NE(loaded.node_id, 0U);
+    const auto object = loaded.instance->GetCertObject();
+    const auto& meta = object->GetChainMetadata();
+    ASSERT_FALSE(meta.public_key_der.empty());
+
+    const auto fingerprint = meta.fingerprint;
+    std::vector<std::uint8_t> output(meta.public_key_der.size(), 0U);
+    bool handled = false;
+    const auto response =
+        RunPublicKeyQuery(m_service,
+                          kClientA,
+                          loaded.node_id,
+                          score::crypto::span<const std::uint8_t>{fingerprint.data(), fingerprint.size()},
+                          score::crypto::span<std::uint8_t>{output.data(), output.size()},
+                          handled);
+
+    EXPECT_TRUE(handled);
+    ASSERT_TRUE(response.has_value());
+    ASSERT_EQ(response.value().size(), 1U);
+    const auto& operation = response.value().front();
+    EXPECT_EQ(operation.result, protocol::OPERATION_RESULT_SUCCESS);
+    ASSERT_EQ(operation.parameters.size(), 1U);
+    const auto* written = std::get_if<std::uint64_t>(&operation.parameters.front());
+    ASSERT_NE(written, nullptr);
+    EXPECT_EQ(*written, meta.public_key_der.size());
+    EXPECT_EQ(output, meta.public_key_der);
+}
+
+// A fingerprint that does not match the node's certificate is refused, and the caller's buffer is left untouched.
+TEST_F(CertManagementServiceTest, PublicKeyQueryRefusesFingerprintOfAnotherCertificate)
+{
+    RecordProperty("PartiallyVerifies", "comp_req__crypto_cert_mgmt__public_key_export");
+    RecordProperty("Description",
+                   "Refuses a fingerprint of another certificate and leaves the caller's buffer unchanged.");
+    RecordProperty("TestType", "requirements-based");
+    RecordProperty("DerivationTechnique", "requirements-analysis");
+    const auto loaded = LoadCert(kClientA);
+    ASSERT_NE(loaded.node_id, 0U);
+    const auto object = loaded.instance->GetCertObject();
+    const auto& meta = object->GetChainMetadata();
+    ASSERT_FALSE(meta.public_key_der.empty());
+
+    // An all-zero digest is not the SHA-256 fingerprint of the test certificate.
+    const std::array<std::uint8_t, score::crypto::kSha256FingerprintSize> other_fingerprint{};
+    constexpr std::uint8_t kSentinel = 0xAAU;
+    std::vector<std::uint8_t> output(meta.public_key_der.size(), kSentinel);
+    bool handled = true;
+    const auto response =
+        RunPublicKeyQuery(m_service,
+                          kClientA,
+                          loaded.node_id,
+                          score::crypto::span<const std::uint8_t>{other_fingerprint.data(), other_fingerprint.size()},
+                          score::crypto::span<std::uint8_t>{output.data(), output.size()},
+                          handled);
+
+    EXPECT_FALSE(handled);
+    ASSERT_TRUE(response.has_value());
+    ASSERT_EQ(response.value().size(), 1U);
+    EXPECT_EQ(
+        response.value().front().result,
+        static_cast<protocol::OperationResult>(common::ToCryptoErrorCode(common::DaemonErrorCode::kResourceNotFound)));
+    EXPECT_EQ(output, std::vector<std::uint8_t>(output.size(), kSentinel));
 }
 
 }  // namespace

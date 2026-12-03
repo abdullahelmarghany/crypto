@@ -22,6 +22,7 @@
 
 #include <gtest/gtest.h>
 #include <memory>
+#include <optional>
 
 namespace provider = score::crypto::daemon::provider;
 namespace common = score::crypto::daemon::common;
@@ -194,6 +195,25 @@ TEST(ProviderManagerInitStateTest, FailedProviderRemainsRegisteredButUnavailable
     // The registry still knows about both entries even when one is unavailable.
     EXPECT_TRUE(mgr.GetProviderType("OK_PROVIDER").has_value());
     EXPECT_TRUE(mgr.GetProviderType("FAIL_PROVIDER").has_value());
+}
+
+TEST(ProviderManagerInitStateTest, RegisteredIdIsResolvedWithoutInitialization)
+{
+    score::crypto::daemon::config::Config config;
+    provider::ProviderManager mgr(config.GetProviderInitConfig());
+
+    auto ok_provider = std::make_shared<ConfigurableStubProvider>("OK_PROVIDER", 0, false);
+    auto fail_provider = std::make_shared<ConfigurableStubProvider>("FAIL_PROVIDER", 1, true);
+    ASSERT_TRUE(mgr.RegisterProvider("OK_PROVIDER", ok_provider, common::CryptoProviderType::SOFTWARE));
+    ASSERT_TRUE(mgr.RegisterProvider("FAIL_PROVIDER", fail_provider, common::CryptoProviderType::HARDWARE));
+
+    EXPECT_EQ(mgr.GetRegisteredProviderId("OK_PROVIDER"), std::optional<common::ProviderId>{0U});
+    EXPECT_EQ(mgr.GetRegisteredProviderId("FAIL_PROVIDER"), std::optional<common::ProviderId>{1U});
+    EXPECT_EQ(mgr.GetRegisteredProviderId("UNKNOWN_PROVIDER"), std::nullopt);
+
+    // The lookup neither needs nor attempts initialization.
+    EXPECT_FALSE(ok_provider->IsInitialized());
+    EXPECT_FALSE(fail_provider->IsInitialized());
 }
 
 // ===========================================================================

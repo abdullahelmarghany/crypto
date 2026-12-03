@@ -75,6 +75,7 @@ cc_library(
 cc_library(
     name = "crypto_contexts_impl",
     srcs = [
+        "src/cert_management_context_impl.cpp",
         "src/cipher_context_impl.cpp",
         "src/hash_context_impl.cpp",
         "src/key_management_context_impl.cpp",
@@ -84,6 +85,7 @@ cc_library(
         "src/verify_signature_context_impl.cpp",
     ],
     hdrs = [
+        "src/cert_management_context_impl.hpp",
         "src/cipher_context_impl.hpp",
         "src/hash_context_impl.hpp",
         "src/key_management_context_impl.hpp",
@@ -94,6 +96,7 @@ cc_library(
     ],
     visibility = ["//:__subpackages__"],
     deps = [
+        ":cert_contexts",
         ":crypto_contexts",
         "//score/crypto:operations",
         "//score/crypto/common:crypto_common",
@@ -101,6 +104,10 @@ cc_library(
         "//score/crypto/types:types",
         "//score/crypto/src/api/control_plane",
         "//score/crypto/src/api/data_plane:data_plane_client",
+        "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/cert_management:cert_management_operations",
+        "@score_baselibs//score/mw/log",
+        "@score_baselibs//score/result",
     ],
 )
 
@@ -124,6 +131,18 @@ cc_test(
         "//score/crypto/src/api/control_plane",
         "//score/crypto/src/api/data_plane:data_plane_client",
         "//score/crypto/src/daemon/common",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "key_management_context_impl_test",
+    srcs = ["src/key_management_context_impl_test.cpp"],
+    deps = [
+        ":crypto_contexts_impl",
+        "//score/crypto/src/api/control_plane",
+        "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/key_management:key_management_operations",
         "@googletest//:gtest_main",
     ],
 )

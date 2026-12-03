@@ -29,6 +29,10 @@ namespace crypto
 ///
 /// Provides state and CRL-presence queries for a resource whose type is kCertSlot.
 /// Obtained via ICryptoContext::GetCertSlotObject().
+///
+/// The information is read when the object is obtained and does not change afterwards. A later save or clear
+/// of the slot's certificate, or a later import or deletion of its CRL, is reported by an object obtained again
+/// with ICryptoContext::GetCertSlotObject().
 class ICertSlotObject : public ICryptoObject
 {
   public:
@@ -44,10 +48,10 @@ class ICertSlotObject : public ICryptoObject
     /// @brief Returns the certificate slot state and whether it stores a CRL.
     virtual CertificateSlotInfo GetInfo() const = 0;
 
-    /// @brief Returns the current state of the certificate slot.
+    /// @brief Returns the state of the certificate slot when this object was obtained.
     virtual CertificateSlotState GetState() const noexcept = 0;
 
-    /// @brief Whether the slot currently stores a persistent CRL.
+    /// @brief Whether the slot stored a persistent CRL when this object was obtained.
     virtual bool HasCrl() const noexcept = 0;
 
   protected:

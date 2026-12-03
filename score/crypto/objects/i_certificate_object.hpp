@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string_view>
 
 namespace score
@@ -44,6 +45,10 @@ namespace crypto
 ///
 /// **Persistence**: use ICertificateManagementContext::SaveCertificate() to
 /// copy an ephemeral certificate to a persistent slot.
+///
+/// **Snapshot**: the fields and the CRL metadata are read when the object is obtained and do not change
+/// afterwards. A later import or deletion of the CRL, and for a slot a later save or clear of its certificate,
+/// is reported by an object obtained again with ICryptoContext::GetCertificateObject().
 ///
 /// Provides field access, serial number, public key metadata, and public key
 /// export. Certificates with PQC keys (ML-DSA, SLH-DSA, XMSS, LMS) may
@@ -72,8 +77,9 @@ class ICertificateObject : public ICryptoObject
     /// @brief Returns the notAfter validity timestamp (seconds since Unix epoch).
     virtual int64_t GetNotAfter() const noexcept = 0;
 
-    /// @brief Returns the public key algorithm identifier.
-    /// @return Algorithm string (e.g., "RSA-2048", "ECDSA-P256", "ML-DSA-65")
+    /// @brief Returns the algorithm of the certificate's public key.
+    /// @return Algorithm name (e.g., "RSA-2048", "ECDSA-P256", "Ed25519"); empty when the key's algorithm has no
+    /// algorithm identifier in this API.
     virtual AlgorithmId GetPublicKeyAlgorithm() const noexcept = 0;
 
     /// @brief Returns the certificate serial number as an uppercase hex string (e.g., "01ABCDEF").
@@ -85,9 +91,9 @@ class ICertificateObject : public ICryptoObject
     /// with the issuer DN and serial number it uniquely identifies a certificate.
     virtual std::array<uint8_t, kSha256FingerprintSize> GetFingerprint() const noexcept = 0;
 
-    /// @brief Returns metadata for the CRL associated with this certificate.
+    /// @brief Returns metadata for the CRL associated with this certificate when this object was obtained.
     ///
-    /// The result is empty when no session-scoped or persistent CRL is
+    /// The result is empty when no session-scoped or persistent CRL was
     /// associated with the certificate.
     virtual std::optional<CrlMetadata> GetCrlMetadata() const noexcept = 0;
 
@@ -97,7 +103,8 @@ class ICertificateObject : public ICryptoObject
     /// PQC algorithms (e.g., ML-DSA-65) may have public keys in the kilobyte
     /// range; always query rather than assuming a fixed upper bound.
     ///
-    /// @return Required buffer size in bytes, or error on failure.
+    /// @return Required buffer size in bytes, or kUnsupportedAlgorithm if the provider could not encode the
+    ///         certificate's public key.
     virtual score::Result<std::size_t> GetPublicKeyExportSize() const noexcept = 0;
 
     /// @brief Exports the certificate's public key in DER (SubjectPublicKeyInfo) format.
@@ -106,6 +113,10 @@ class ICertificateObject : public ICryptoObject
     ///
     /// @param output Buffer to receive the exported public key. Must be at least
     ///        GetPublicKeyExportSize() bytes.
+    /// The key is requested from the daemon and written directly into @p output. The call fails with
+    /// kResourceNotFound if the certificate at this resource has been replaced or released since this object was
+    /// created.
+    ///
     /// @return Number of bytes written, or error if the buffer is too small.
     virtual score::Result<std::size_t> ExportPublicKey(score::cpp::span<uint8_t> output) const = 0;
 

@@ -14,6 +14,18 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
+# Operation codes of the certificate-management context. Header-only; depends only on the daemon common types, so
+# consumers of the codes do not inherit certificate-management headers.
+cc_library(
+    name = "cert_management_operations",
+    hdrs = ["interfaces/cert_management_operations.hpp"],
+    linkstatic = True,
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//score/crypto/src/daemon/common",
+    ],
+)
+
 cc_test(
     name = "cert_object_response_builder_test",
     srcs = ["query/cert_object_response_builder_test.cpp"],
@@ -84,8 +96,8 @@ cc_test(
 )
 
 cc_test(
-    name = "slot_handler_factory_test",
-    srcs = ["slot/slot_handler_factory_test.cpp"],
+    name = "cert_slot_manager_test",
+    srcs = ["slot/cert_slot_manager_test.cpp"],
     deps = [
         ":cert_management",
         ":cert_management_headers",
@@ -96,6 +108,80 @@ cc_test(
         "//score/crypto/src/daemon/provider:provider_headers",
         "//score/crypto/src/daemon/provider:provider_manager",
         "//score/crypto/src/daemon/provider/cert_management:cert_parser_headers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "slot_handler_factory_test",
+    srcs = ["slot/slot_handler_factory_test.cpp"],
+    deps = [
+        ":cert_management",
+        ":cert_management_headers",
+        ":cert_management_daemon_headers",
+        ":cert_management_internal_headers",
+        ":cert_management_runtime_headers",
+        "//score/crypto/src/daemon/common/context:context_registration",
+        "//score/crypto/src/daemon/common/context:context_types",
+        "//score/crypto/src/daemon/common/context:keyed_registry",
+        "//score/crypto/src/daemon/common/context:resource_resolver",
+        "//score/crypto/src/daemon/config:config_types",
+        "//score/crypto/src/daemon/provider:provider_headers",
+        "//score/crypto/src/daemon/provider:provider_manager",
+        "//score/crypto/src/daemon/provider/cert_management:cert_parser_headers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "management_context_factory_test",
+    srcs = ["context/management/context_factory_test.cpp"],
+    deps = [
+        ":cert_management",
+        ":cert_management_context",
+        ":cert_management_daemon_headers",
+        ":cert_management_headers",
+        ":cert_management_internal_headers",
+        ":cert_management_runtime_headers",
+        "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/common/context:context_types",
+        "//score/crypto/src/daemon/config:config_types",
+        "//score/crypto/src/daemon/data_manager",
+        "//score/crypto/src/daemon/provider:provider_headers",
+        "//score/crypto/src/daemon/provider:provider_manager",
+        "//score/crypto/src/daemon/provider/cert_management:cert_parser_headers",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "management_executor_test",
+    srcs = ["context/management/executor_test.cpp"],
+    data = [
+        "//score/tests/config:logging.json",
+        "//score/tests/test_vectors/certificate:basic",
+    ],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:openssl_backend_active": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":cert_management",
+        ":cert_management_context",
+        ":cert_management_daemon_headers",
+        ":cert_management_headers",
+        ":cert_management_internal_headers",
+        ":cert_management_operations",
+        ":cert_management_runtime_headers",
+        "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/common/storage:kv_deployment",
+        "//score/crypto/src/daemon/config:config_types",
+        "//score/crypto/src/daemon/data_manager",
+        "//score/crypto/src/daemon/provider:provider_manager",
+        "//score/crypto/src/daemon/provider/cert_management:cert_parser_headers",
+        "//score/crypto/src/daemon/provider/score_provider/openssl:openssl_cert_management_headers",
+        "//score/crypto/src/daemon/provider/score_provider/openssl:openssl_cert_parser_library",
+        "//score/tests/utility:utility",
         "@googletest//:gtest_main",
     ],
 )
@@ -111,7 +197,6 @@ cc_library(
     ],
     linkstatic = True,
     deps = [
-        ":cert_management",
         ":cert_management_headers",
         ":cert_management_runtime_headers",
         ":cert_management_daemon_headers",
@@ -231,6 +316,10 @@ cc_library(
     hdrs = [
         "cert_management_module.hpp",
         "core/cert_management_service.hpp",
+        "query/get_cert_slot_object_query.hpp",
+        "query/get_certificate_object_query.hpp",
+        "query/get_certificate_public_key_query.hpp",
+        "resolver/cert_slot_resource_resolver.hpp",
     ],
     visibility = [
         "//score/crypto/src/daemon:__pkg__",
@@ -246,8 +335,47 @@ cc_library(
         "//score/crypto/src/common:common_types",
         "//score/crypto/src/daemon/common",
         "//score/crypto/src/daemon/config:config_types",
+        "//score/crypto/src/daemon/common/context:context_registration",
+        "//score/crypto/src/daemon/common/context:resource_resolver",
+        "//score/crypto/src/daemon/control_plane:request_handler_hdr",
         "//score/crypto/src/daemon/data_manager",
         "//score/crypto/src/daemon/provider:provider_headers",
+    ],
+)
+
+cc_library(
+    name = "cert_management_context",
+    srcs = [
+        "context/management/context_factory.cpp",
+        "context/management/context_handler.cpp",
+        "context/management/executor.cpp",
+    ],
+    hdrs = [
+        "context/cert_execution_context.hpp",
+        "context/management/context_factory.hpp",
+        "context/management/context_handler.hpp",
+        "context/management/executor.hpp",
+    ],
+    linkstatic = True,
+    visibility = [
+        "//score/crypto/src/daemon:__pkg__",
+        "//score/crypto/src/daemon:__subpackages__",
+        "//score/crypto/tests/cert_management:__pkg__",
+    ],
+    deps = [
+        ":cert_management_daemon_headers",
+        ":cert_management_headers",
+        ":cert_management_internal_headers",
+        ":cert_management_runtime_headers",
+        "//score/crypto/src/common:common_types",
+        "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/common/context:context_registration",
+        "//score/crypto/src/daemon/common/context:handler_headers",
+        "//score/crypto/src/daemon/data_manager",
+        "//score/crypto/src/daemon/provider:provider_headers",
+        "//score/crypto/src/daemon/cert_management:cert_management_operations",
+        "//score/crypto/src/daemon/provider/cert_management:cert_parser_headers",
+        "@score_baselibs//score/mw/log",
     ],
 )
 
@@ -256,6 +384,10 @@ cc_library(
     srcs = [
         "cert_management_module.cpp",
         "core/cert_entry.cpp",
+        "resolver/cert_slot_resource_resolver.cpp",
+        "query/get_cert_slot_object_query.cpp",
+        "query/get_certificate_object_query.cpp",
+        "query/get_certificate_public_key_query.cpp",
         "core/cert_management_service.cpp",
         "core/cert_registry.cpp",
         "interfaces/i_cert_slot_handler.cpp",
@@ -284,10 +416,16 @@ cc_library(
         ":cert_management_slot_backend_headers",
         ":cert_management_internal_headers",
         ":cert_management_daemon_headers",
+        ":cert_management_context",
+        ":cert_object_response_builder",
+        "//score/crypto/src/daemon/common/context:context_registration",
+        "//score/crypto/src/daemon/common/context:context_types",
+        "//score/crypto/src/daemon/common/context:resource_resolver",
         "//score/crypto/src/daemon/common/storage:file_io",
         "//score/crypto/src/daemon/common/storage:kv_deployment",
         "//score/crypto/src/daemon/config",
         "//score/crypto/src/daemon/control_plane:request_handler_hdr",
+        "//score/crypto/src/daemon/mediator:mediator_operations",
         "//score/crypto/src/daemon/provider:provider_manager",
         "@score_baselibs//score/mw/log",
     ],

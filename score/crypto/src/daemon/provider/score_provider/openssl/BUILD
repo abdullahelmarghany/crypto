@@ -91,6 +91,8 @@ cc_library(
     implementation_deps = [
         ":openssl_cert_utils",
         "@score_openssl//:openssl",
+        ":openssl_detail_headers",
+        "//score/crypto/src/daemon/common:algorithm_catalog",
     ],
     target_compatible_with = select({
         "//score/crypto/src/backend:openssl_backend_active": [],
@@ -293,6 +295,7 @@ cc_test(
         "//score/crypto/src/daemon/key_management",
         "//score/crypto/src/daemon/key_management:key_management_headers",
         "//score/crypto/src/daemon/provider/executors:key_mgmt_executor",
+        "//score/crypto/src/daemon/provider:provider_manager",
         "@googletest//:gtest_main",
     ],
 )

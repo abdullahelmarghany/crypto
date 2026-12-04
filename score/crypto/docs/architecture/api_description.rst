@@ -188,14 +188,22 @@ Provider and Capability Discovery
   with at least one operation, in catalog order. Each ECDSA curve/hash
   pairing is a row of its own and is listed separately.
 
-The daemon resolves the name to its catalog row and asks each provider's
-handler factory ``IsAlgorithmSupported()`` and key factory
-``IsOperationSupported(KEY_GENERATE, ...)`` with that descriptor. These
+The daemon resolves the name to its catalog row and first checks each
+provider's service-level ``ProviderCapability`` bits. ``kCrypto`` permits
+consulting its handler factory for crypto operations, and ``kKeyManagement``
+permits consulting its key factory for ``GENERATE_KEY``. A missing bit
+excludes the corresponding operations without accessing that factory;
+``kCertManagement`` alone does not permit either group.
+
+The eligible handler factories are asked ``IsAlgorithmSupported()`` and
+key factories ``IsOperationSupported(KEY_GENERATE, ...)`` with that
+descriptor. The service bits do not replace these algorithm-level tests. These
 are the same checks that context creation and key generation apply, so a
 reported operation is one that ``Create[Op]Context()`` or ``GenerateKey()``
 would accept for that algorithm on at least one provider. It does not check
 key slots, permissions or memory. The answer is the union over providers;
-to target one provider, set ``ProviderType`` on the context config.
+it does not guarantee support by the default-selected provider or by every
+provider of a requested ``ProviderType``.
 
 The provider package serves the three queries as mediator queries
 (``ProviderInfoQuery``, ``AlgorithmCapabilitiesQuery`` and

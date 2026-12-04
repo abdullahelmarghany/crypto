@@ -176,20 +176,27 @@ std::vector<std::string_view> CollectCapabilities(const std::vector<std::shared_
     std::array<bool, std::size(kCapabilityKeyOperations)> key_accepted{};
     for (const auto& provider : providers)
     {
-        if (const auto factory = provider->GetCryptoHandlerFactory())
+        const auto capabilities = provider->GetProviderCapabilities();
+        if (common::HasCapability(capabilities, common::ProviderCapability::kCrypto))
         {
-            for (std::size_t i = 0U; i < std::size(kCapabilityContexts); ++i)
+            if (const auto factory = provider->GetCryptoHandlerFactory())
             {
-                accepted.at(i) = accepted.at(i) ||
-                                 factory->IsAlgorithmSupported(common::HandlerId{kCapabilityContexts.at(i)}, algorithm);
+                for (std::size_t i = 0U; i < std::size(kCapabilityContexts); ++i)
+                {
+                    accepted.at(i) = accepted.at(i) || factory->IsAlgorithmSupported(
+                                                           common::HandlerId{kCapabilityContexts.at(i)}, algorithm);
+                }
             }
         }
-        if (const auto key_factory = provider->GetKeyFactory())
+        if (common::HasCapability(capabilities, common::ProviderCapability::kKeyManagement))
         {
-            for (std::size_t i = 0U; i < std::size(kCapabilityKeyOperations); ++i)
+            if (const auto key_factory = provider->GetKeyFactory())
             {
-                key_accepted.at(i) = key_accepted.at(i) ||
-                                     key_factory->IsOperationSupported(kCapabilityKeyOperations.at(i).first, algorithm);
+                for (std::size_t i = 0U; i < std::size(kCapabilityKeyOperations); ++i)
+                {
+                    key_accepted.at(i) = key_accepted.at(i) || key_factory->IsOperationSupported(
+                                                                   kCapabilityKeyOperations.at(i).first, algorithm);
+                }
             }
         }
     }

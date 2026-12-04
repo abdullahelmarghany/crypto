@@ -445,6 +445,7 @@ handler::ICryptoHandlerFactory::Sptr Pkcs11Provider::GetCryptoHandlerFactory()
 
 std::shared_ptr<key_management::IKeyFactory> Pkcs11Provider::GetKeyFactory()
 {
+    std::lock_guard<std::mutex> lock(m_initialization_mutex);
     if (!m_key_factory)
     {
         // Lazy initialization: ensure key store exists first
@@ -460,6 +461,7 @@ std::shared_ptr<key_management::IKeyFactory> Pkcs11Provider::GetKeyFactory()
 std::shared_ptr<key_management::IKeySlotHandler> Pkcs11Provider::GetKeySlotHandler(
     const key_management::KeySlotConfig& /*config*/)
 {
+    std::lock_guard<std::mutex> lock(m_initialization_mutex);
     // Transient: a new Pkcs11KeySlotHandler is created per call and destroyed after
     // the operation. The shared Pkcs11KeyStore (opaque-id table) is retained
     // via m_key_store so PKCS#11 object handles remain valid across calls.

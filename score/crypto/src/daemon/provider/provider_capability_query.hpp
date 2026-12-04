@@ -40,6 +40,7 @@ namespace score::crypto::daemon::provider
 /// @brief Names of the capability operations at least one of @p providers accepts for @p algorithm.
 ///
 /// In reporting order (HASH, MAC, CIPHER, SIGN, VERIFY, RANDOM, GENERATE_KEY); empty if none.
+/// Requires kCrypto for handler-factory operations and kKeyManagement for key-factory operations.
 [[nodiscard]] std::vector<std::string_view> CollectCapabilities(
     const std::vector<std::shared_ptr<IProvider>>& providers,
     const ::score::crypto::AlgorithmDescriptor& algorithm);

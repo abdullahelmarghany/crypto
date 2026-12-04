@@ -142,11 +142,14 @@ class StubProvider final : public provider::IProvider
                  common::ProviderId id,
                  std::shared_ptr<provider::handler::ICryptoHandlerFactory> handler_factory,
                  std::shared_ptr<key_management::IKeyFactory> key_factory = nullptr,
-                 bool fail_init = false)
+                 bool fail_init = false,
+                 common::ProviderCapability capabilities = common::ProviderCapability::kCrypto |
+                                                           common::ProviderCapability::kKeyManagement)
         : m_name{std::move(name)},
           m_id{id},
           m_handler_factory{std::move(handler_factory)},
           m_key_factory{std::move(key_factory)},
+          m_capabilities{capabilities},
           m_fail_init{fail_init}
     {
     }
@@ -180,16 +183,18 @@ class StubProvider final : public provider::IProvider
 
     common::ProviderCapability GetProviderCapabilities() override
     {
-        return common::ProviderCapability::kNone;
+        return m_capabilities;
     }
 
     std::shared_ptr<provider::handler::ICryptoHandlerFactory> GetCryptoHandlerFactory() override
     {
+        ++m_handler_factory_queries;
         return m_handler_factory;
     }
 
     std::shared_ptr<key_management::IKeyFactory> GetKeyFactory() override
     {
+        ++m_key_factory_queries;
         return m_key_factory;
     }
 
@@ -203,14 +208,27 @@ class StubProvider final : public provider::IProvider
         m_fail_init = fail_init;
     }
 
+    std::size_t HandlerFactoryQueries() const
+    {
+        return m_handler_factory_queries;
+    }
+
+    std::size_t KeyFactoryQueries() const
+    {
+        return m_key_factory_queries;
+    }
+
   private:
     std::string m_name;
     common::ProviderId m_id;
     std::shared_ptr<provider::handler::ICryptoHandlerFactory> m_handler_factory;
     std::shared_ptr<key_management::IKeyFactory> m_key_factory;
+    common::ProviderCapability m_capabilities;
     bool m_fail_init;
     bool m_initialized{false};
     std::size_t m_init_attempts{0U};
+    std::size_t m_handler_factory_queries{0U};
+    std::size_t m_key_factory_queries{0U};
 };
 
 std::string ToString(const common::ResponseParameter& parameter)
@@ -432,6 +450,69 @@ TEST_F(MediatorCapabilitiesTest, FailedProviderInfoStopsTheBatch)
 // ---------------------------------------------------------------------------
 // QUERY_CAPABILITIES
 // ---------------------------------------------------------------------------
+
+class MediatorCapabilityMaskTest
+    : public MediatorCapabilitiesTest,
+      public ::testing::WithParamInterface<std::tuple<common::ProviderCapability, std::vector<std::string>>>
+{
+};
+
+TEST_P(MediatorCapabilityMaskTest, BothQueriesRespectServiceCapabilitiesBeforeAccessingFactories)
+{
+    const auto& [capabilities, expected] = GetParam();
+    auto test_provider = std::make_shared<StubProvider>(
+        "MASKED",
+        0U,
+        std::make_shared<FakeHandlerFactory>(
+            std::set<std::pair<std::string, Algorithm>>{{"MAC", Algorithm::kHmacSha256}}),
+        std::make_shared<FakeKeyFactory>(std::set<Algorithm>{Algorithm::kHmacSha256}),
+        false,
+        capabilities);
+    ASSERT_TRUE(m_manager->RegisterProvider("MASKED", test_provider, common::CryptoProviderType::SOFTWARE));
+    auto& mediator = MakeMediator();
+
+    const auto single = QueryCapabilities(mediator, "HMAC-SHA256");
+    const auto& single_op = OnlyOperation(single);
+    ASSERT_EQ(single_op.result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(OnlyOperations(single_op), expected);
+
+    const auto system = SystemCapabilities(mediator);
+    const auto& system_op = OnlyOperation(system);
+    ASSERT_EQ(system_op.result, protocol::OPERATION_RESULT_SUCCESS);
+    ASSERT_GE(system_op.parameters.size(), 7U);
+    EXPECT_EQ(std::get<std::uint16_t>(system_op.parameters[0]), operations::kSystemCapabilitiesDone);
+    EXPECT_EQ(std::get<std::uint16_t>(system_op.parameters[2]), 1U);
+    EXPECT_EQ(ToString(system_op.parameters[5]), "MASKED");
+    const auto algorithm_count = std::get<std::uint16_t>(system_op.parameters[6]);
+    EXPECT_EQ(algorithm_count, expected.empty() ? 0U : 1U);
+    if (expected.empty())
+    {
+        EXPECT_EQ(system_op.parameters.size(), 7U);
+    }
+    else
+    {
+        ASSERT_GE(system_op.parameters.size(), 9U);
+        EXPECT_EQ(ToString(system_op.parameters[7]), "HMAC-SHA256");
+        std::size_t index = 8U;
+        EXPECT_EQ(ReadOperations(system_op, index), expected);
+        EXPECT_EQ(index, system_op.parameters.size());
+    }
+    EXPECT_EQ(test_provider->HandlerFactoryQueries() > 0U,
+              common::HasCapability(capabilities, common::ProviderCapability::kCrypto));
+    EXPECT_EQ(test_provider->KeyFactoryQueries() > 0U,
+              common::HasCapability(capabilities, common::ProviderCapability::kKeyManagement));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ServiceCapabilities,
+    MediatorCapabilityMaskTest,
+    ::testing::Values(std::make_tuple(common::ProviderCapability::kNone, std::vector<std::string>{}),
+                      std::make_tuple(common::ProviderCapability::kCertManagement, std::vector<std::string>{}),
+                      std::make_tuple(common::ProviderCapability::kCrypto, std::vector<std::string>{"MAC"}),
+                      std::make_tuple(common::ProviderCapability::kKeyManagement,
+                                      std::vector<std::string>{"GENERATE_KEY"}),
+                      std::make_tuple(common::ProviderCapability::kCrypto | common::ProviderCapability::kKeyManagement,
+                                      std::vector<std::string>{"MAC", "GENERATE_KEY"})));
 
 TEST_F(MediatorCapabilitiesTest, QueryCapabilitiesUnionsOperationsAcrossProviders)
 {

@@ -15,13 +15,17 @@
 #include <string_view>
 
 #include <array>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -594,6 +598,67 @@ class Pkcs11ProviderHashTest : public ::testing::Test
     CK_SLOT_ID slotId_{0U};
     std::shared_ptr<pkcs11::Pkcs11Provider> provider_;
 };
+
+TEST_F(Pkcs11ProviderHashTest, ConcurrentLazyKeyFactories)
+{
+    using KeyFactory = score::crypto::daemon::key_management::IKeyFactory;
+    using SlotHandler = score::crypto::daemon::key_management::IKeySlotHandler;
+    constexpr std::size_t kWorkers{32U};
+    std::array<std::shared_ptr<KeyFactory>, kWorkers> key_factories{};
+    std::array<std::shared_ptr<SlotHandler>, kWorkers> slot_handlers{};
+    std::mutex start_mutex;
+    std::condition_variable start_condition;
+    std::size_t waiting{0U};
+    bool start{false};
+    std::vector<std::thread> workers;
+    workers.reserve(kWorkers);
+
+    for (std::size_t index = 0U; index < kWorkers; ++index)
+    {
+        workers.emplace_back([&, index] {
+            {
+                std::unique_lock<std::mutex> lock(start_mutex);
+                ++waiting;
+                start_condition.notify_all();
+                start_condition.wait(lock, [&] {
+                    return start;
+                });
+            }
+            if ((index % 2U) == 0U)
+            {
+                key_factories[index] = provider_->GetKeyFactory();
+                slot_handlers[index] = provider_->GetKeySlotHandler({});
+            }
+            else
+            {
+                slot_handlers[index] = provider_->GetKeySlotHandler({});
+                key_factories[index] = provider_->GetKeyFactory();
+            }
+        });
+    }
+    {
+        std::unique_lock<std::mutex> lock(start_mutex);
+        start_condition.wait(lock, [&] {
+            return waiting == kWorkers;
+        });
+        start = true;
+    }
+    start_condition.notify_all();
+    for (auto& worker : workers)
+    {
+        worker.join();
+    }
+
+    const auto expected = provider_->GetKeyFactory();
+    ASSERT_NE(expected, nullptr);
+    std::set<SlotHandler*> distinct_slot_handlers;
+    for (std::size_t index = 0U; index < kWorkers; ++index)
+    {
+        EXPECT_EQ(key_factories[index], expected) << index;
+        EXPECT_NE(slot_handlers[index], nullptr) << index;
+        EXPECT_TRUE(distinct_slot_handlers.insert(slot_handlers[index].get()).second) << index;
+    }
+}
 
 class Pkcs11ProviderSoftCleanupHashTest : public Pkcs11ProviderHashTest
 {

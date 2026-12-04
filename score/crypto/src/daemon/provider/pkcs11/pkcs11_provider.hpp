@@ -101,6 +101,7 @@ class Pkcs11Provider final : public IProvider, public std::enable_shared_from_th
     // --- Key management capability ---
 
     /// Return the PKCS#11 key factory.
+    /// Concurrent calls share one factory and synchronize key-store creation with GetKeySlotHandler().
     [[nodiscard]] std::shared_ptr<key_management::IKeyFactory> GetKeyFactory() override;
 
     // --- SHM capability ---
@@ -120,9 +121,9 @@ class Pkcs11Provider final : public IProvider, public std::enable_shared_from_th
 
     /// @brief Return a key slot handler for the given slot configuration.
     ///
-    /// Returns a new Pkcs11KeySlotHandler per call. The shared Pkcs11KeyHandler
-    /// (key map + session pool) is retained via m_key_handler so PKCS#11 object
-    /// handles remain valid across calls.
+    /// Returns a new Pkcs11KeySlotHandler per call. The shared Pkcs11KeyStore is
+    /// retained by the provider so opaque key handles remain valid across calls.
+    /// Its lazy creation is synchronized with GetKeyFactory().
     [[nodiscard]] std::shared_ptr<key_management::IKeySlotHandler> GetKeySlotHandler(
         const key_management::KeySlotConfig& config) override;
 

@@ -700,6 +700,12 @@ TEST_F(MediatorCapabilitiesTest, SelectiveQueriesKeepHealthyProviderSupport)
     ASSERT_EQ(OnlyOperation(response).result, protocol::OPERATION_RESULT_SUCCESS);
     EXPECT_EQ(OnlyOperations(OnlyOperation(response)), std::vector<std::string>{"HASH"});
     EXPECT_EQ(healthy->Calls("HASH", Algorithm::kSha256), 1U);
+    const auto healthy_calls = healthy->Calls();
+    const auto repeated = QueryCapabilities(mediator, "SHA256");
+    ASSERT_EQ(OnlyOperation(repeated).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(OnlyOperations(OnlyOperation(repeated)), std::vector<std::string>{"HASH"});
+    EXPECT_EQ(healthy->Calls(), healthy_calls);
+    EXPECT_EQ(failed->Calls("HASH", Algorithm::kSha256), 2U);
 }
 
 TEST_F(MediatorCapabilitiesTest, SelectiveQueriesDoNotConfuseUnknownWithUnsupported)
@@ -769,8 +775,8 @@ TEST_F(MediatorCapabilitiesTest, SelectiveQueriesCacheKeyProbesIndependently)
     auto& mediator = MakeMediator();
 
     const auto partial = QueryCapabilities(mediator, "HMAC-SHA256");
-    ASSERT_EQ(OnlyOperation(partial).result, protocol::OPERATION_RESULT_SUCCESS);
-    EXPECT_EQ(OnlyOperations(OnlyOperation(partial)), std::vector<std::string>{"MAC"});
+    ASSERT_EQ(OnlyOperation(partial).result, static_cast<protocol::OperationResult>(CryptoErrorCode::kInternalError));
+    EXPECT_TRUE(OnlyOperation(partial).parameters.empty());
     const auto handler_calls = handler->Calls();
     EXPECT_EQ(keys->Calls(Algorithm::kHmacSha256), 1U);
     EXPECT_EQ(keys->Calls(Algorithm::kSha384), 1U);

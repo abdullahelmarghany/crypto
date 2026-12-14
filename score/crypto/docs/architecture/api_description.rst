@@ -229,11 +229,14 @@ results remain cached, including when another provider initializes later.
 Checking the initialized-provider set never initializes a provider.
 
 Capability replies report the union of confirmed support, so a failed probe
-does not discard operations confirmed by other probes. During backend
-failures, the reported operations and system listing may be a subset; omission
-from that listing is not proof of non-support. An algorithm query with no
-confirmed operation returns a backend error if any probe for that algorithm
-is unresolved, rather than claiming it is unsupported. An unknown catalog
+does not invalidate an operation confirmed by another provider. An algorithm
+query succeeds only when every reportable operation is determined: either at
+least one provider confirms support or all eligible probes confirm non-support.
+If a failed probe could add an operation not confirmed elsewhere, that algorithm
+query returns a backend error rather than a partial operation list. Failures
+for unrelated algorithms do not block it. During backend failures, the system
+listing may be a subset of confirmed support; omission from that listing is
+not proof of non-support. An unknown catalog
 name still returns no operations. A system query with unresolved probes and
 no confirmed operations also returns an error rather than an empty listing.
 Once every probe succeeds, queries use the cache without querying token

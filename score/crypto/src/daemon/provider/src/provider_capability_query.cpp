@@ -154,6 +154,7 @@ struct CapabilityCollection
 {
     std::vector<std::string_view> operations;
     std::optional<common::DaemonErrorCode> error;
+    bool retry_pending{false};
 };
 
 template <typename Probe>
@@ -162,6 +163,7 @@ CapabilityCollection CollectCapabilitiesWith(const std::vector<std::shared_ptr<I
                                              Probe&& probe)
 {
     std::array<bool, std::size(kCapabilityContexts) + std::size(kCapabilityKeyOperations)> accepted{};
+    std::array<std::optional<common::DaemonErrorCode>, std::size(accepted)> errors{};
     CapabilityCollection result;
     for (const auto& provider : providers)
     {
@@ -172,9 +174,10 @@ CapabilityCollection CollectCapabilitiesWith(const std::vector<std::shared_ptr<I
                 score::mw::log::LogError()
                     << "[PROVIDER_QUERY] " << provider->GetProviderName() << ": failed to query " << name << " "
                     << algorithm.name << ", error=" << static_cast<std::uint32_t>(supported.error());
-                if (!result.error.has_value())
+                result.retry_pending = true;
+                if (!errors.at(index).has_value())
                 {
-                    result.error = supported.error();
+                    errors.at(index) = supported.error();
                 }
             }
             else
@@ -222,6 +225,14 @@ CapabilityCollection CollectCapabilitiesWith(const std::vector<std::shared_ptr<I
             }
         }
     }
+    for (std::size_t i = 0U; i < accepted.size(); ++i)
+    {
+        if (!accepted.at(i) && errors.at(i).has_value())
+        {
+            result.error = errors.at(i);
+            break;
+        }
+    }
     for (std::size_t i = 0U; i < std::size(kCapabilityContexts); ++i)
     {
         if (accepted.at(i))
@@ -266,7 +277,7 @@ Expected<std::vector<std::string_view>, common::DaemonErrorCode> CollectCapabili
     auto result = CollectCapabilitiesWith(providers, algorithm, [](auto /*id*/, auto /*index*/, const auto& query) {
         return query();
     });
-    if (result.operations.empty() && result.error.has_value())
+    if (result.error.has_value())
     {
         return make_unexpected(result.error.value());
     }
@@ -324,7 +335,7 @@ ProviderCapabilitySnapshot::Get() const
                 }
                 return cached.value();
             });
-        m_retry_pending = m_retry_pending || result.error.has_value();
+        m_retry_pending = m_retry_pending || result.retry_pending;
         data->errors.push_back(result.error);
         data->operations.push_back(std::move(result.operations));
     }
@@ -411,7 +422,7 @@ bool AlgorithmCapabilitiesQuery::Handle(const protocol::ControlRequest& /*reques
     }
     const auto& operations = data.value()->operations;
     const auto row = algorithm.has_value() ? CatalogIndex(algorithm.value()) : operations.size();
-    if ((row < operations.size()) && operations[row].empty() && data.value()->errors[row].has_value())
+    if ((row < operations.size()) && data.value()->errors[row].has_value())
     {
         response.return_error(common::ToCryptoErrorCode(data.value()->errors[row].value()));
         return false;

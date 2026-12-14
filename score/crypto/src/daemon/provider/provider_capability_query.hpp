@@ -45,7 +45,8 @@ namespace score::crypto::daemon::provider
 ///
 /// In reporting order (HASH, MAC, CIPHER, SIGN, VERIFY, RANDOM, GENERATE_KEY); empty if none.
 /// Requires kCrypto for handler-factory operations and kKeyManagement for key-factory operations.
-/// Returns confirmed support despite other probe errors; errors are returned when no support is confirmed.
+/// Errors covered by another provider's confirmed support do not block the result.
+/// Returns an error if any operation remains unknown because its probes failed.
 [[nodiscard]] Expected<std::vector<std::string_view>, common::DaemonErrorCode> CollectCapabilities(
     const std::vector<std::shared_ptr<IProvider>>& providers,
     const ::score::crypto::AlgorithmDescriptor& algorithm);
@@ -81,7 +82,7 @@ class ProviderCapabilitySnapshot
         std::vector<Provider> providers;
         /// Confirmed operations per kAlgorithmCatalog row, by row index; empty if no support is confirmed.
         std::vector<std::vector<std::string_view>> operations;
-        /// First unresolved probe error per catalog row; not an unsupported result.
+        /// First error for an operation with no confirmed support per row; not an unsupported result.
         std::vector<std::optional<common::DaemonErrorCode>> errors;
     };
 

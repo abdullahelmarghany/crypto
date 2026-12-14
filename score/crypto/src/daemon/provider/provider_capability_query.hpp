@@ -22,6 +22,7 @@
 #include "score/crypto/types/common.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -41,15 +42,38 @@ namespace score::crypto::daemon::provider
 [[nodiscard]] std::vector<std::shared_ptr<IProvider>> InitializedProviders(
     const ProviderManager::Sptr& provider_manager);
 
-/// @brief Names of the capability operations at least one of @p providers accepts for @p algorithm.
+/// @brief Confirmed probe results per provider, kAlgorithmCatalog row and capability operation.
 ///
-/// In reporting order (HASH, MAC, CIPHER, SIGN, VERIFY, RANDOM, GENERATE_KEY); empty if none.
-/// Requires kCrypto for handler-factory operations and kKeyManagement for key-factory operations.
-/// Errors covered by another provider's confirmed support do not block the result.
-/// Returns an error if any operation remains unknown because its probes failed.
-[[nodiscard]] Expected<std::vector<std::string_view>, common::DaemonErrorCode> CollectCapabilities(
-    const std::vector<std::shared_ptr<IProvider>>& providers,
-    const ::score::crypto::AlgorithmDescriptor& algorithm);
+/// Holds only answers a provider gave (supported or unsupported); the snapshot build stores
+/// errors that would repeat as unsupported. Another failed probe is not stored, so the next
+/// lookup misses and the probe runs again; RetryPending() reports that.
+/// Not thread-safe; ProviderCapabilitySnapshot serializes access.
+class ProbeCache
+{
+  public:
+    static constexpr std::size_t kMaxOperations = AlgorithmCapabilities::kMaxOperations;
+
+    /// @brief Drops the results of providers not in @p ids and clears the retry state.
+    void Retain(const std::vector<common::ProviderId>& ids);
+
+    /// @brief The stored answer, or nullopt if the probe has not succeeded yet.
+    [[nodiscard]] std::optional<bool> Find(common::ProviderId provider, std::size_t row, std::size_t operation) const;
+
+    /// @brief Stores a successful @p result; a failed one only marks a retry as pending.
+    void Store(common::ProviderId provider,
+               std::size_t row,
+               std::size_t operation,
+               const Expected<bool, common::DaemonErrorCode>& result);
+
+    /// @brief Whether a probe failed since the last Retain().
+    [[nodiscard]] bool RetryPending() const;
+
+  private:
+    using Row = std::array<std::optional<bool>, kMaxOperations>;
+
+    std::map<common::ProviderId, std::vector<Row>> m_results;
+    bool m_retry_pending{false};
+};
 
 /// @brief The initialized providers and their capabilities, shared by the capability queries.
 ///
@@ -57,7 +81,8 @@ namespace score::crypto::daemon::provider
 /// cannot make the daemon initialize providers or ask the backends (e.g.
 /// PKCS#11 C_GetMechanismInfo) per request after a successful build. Successful
 /// and unsupported probes are cached per provider, algorithm and operation.
-/// Only failed probes are retried on the next query. Get() compares the ids of
+/// Failed probes are retried on the next query unless the error would repeat
+/// (see ProbeCache). Get() compares the ids of
 /// initialized providers with the snapshot's, reading their state only:
 /// a provider that failed at startup
 /// and was initialized later, e.g. by a context creation retry, is reported
@@ -94,15 +119,11 @@ class ProviderCapabilitySnapshot
     [[nodiscard]] Expected<std::shared_ptr<const Data>, common::DaemonErrorCode> Get() const;
 
   private:
-    using ProbeRow =
-        std::array<std::optional<Expected<bool, common::DaemonErrorCode>>, AlgorithmCapabilities::kMaxOperations>;
-
     ProviderManager::Sptr m_provider_manager;
     mutable std::mutex m_mutex;
     mutable std::shared_ptr<const Data> m_data;
     mutable std::vector<common::ProviderId> m_provider_ids;
-    mutable std::map<common::ProviderId, std::vector<ProbeRow>> m_probes;
-    mutable bool m_retry_pending{false};
+    mutable ProbeCache m_probes;
 };
 
 /// @brief Serves PROVIDER_INFO: the id, wire type and name of one registered provider.

@@ -224,7 +224,11 @@ row, the operations they accept. The snapshot is taken on the first capability q
 after the daemon has initialized its providers at startup. Successful and
 confirmed-unsupported probes are cached per provider, catalog algorithm and
 operation. A backend error such as PKCS#11 ``CKR_DEVICE_ERROR`` is logged;
-only failed probes are retried on subsequent queries. Healthy-provider
+only failed probes are retried on subsequent queries. An error that would
+repeat for the same token and algorithm (``kUnsupportedOperation``, for
+example a token without ``C_GetMechanismInfo``, ``kUnsupportedAlgorithm`` or
+``kInvalidArgument``) is cached as unsupported for that provider instead of
+retried. Healthy-provider
 results remain cached, including when another provider initializes later.
 Checking the initialized-provider set never initializes a provider.
 

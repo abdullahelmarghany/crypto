@@ -92,9 +92,11 @@ class FakeHandlerFactory final : public provider::handler::ICryptoHandlerFactory
         return m_supported.count(key) != 0U;
     }
 
-    void Fail(std::string context, Algorithm algorithm)
+    void Fail(std::string context,
+              Algorithm algorithm,
+              common::DaemonErrorCode error = common::DaemonErrorCode::kInternalError)
     {
-        m_errors[{std::move(context), algorithm}] = common::DaemonErrorCode::kInternalError;
+        m_errors[{std::move(context), algorithm}] = error;
     }
 
     void Recover(std::string_view context, Algorithm algorithm)
@@ -763,6 +765,60 @@ TEST_F(MediatorCapabilitiesTest, SelectiveQueriesRetryOnlyFailedProbes)
     ASSERT_EQ(OnlyOperation(QueryCapabilities(mediator, "SHA256")).result, protocol::OPERATION_RESULT_SUCCESS);
     EXPECT_EQ(healthy->Calls(), healthy_calls);
     EXPECT_EQ(failed->Calls(), recovered_calls);
+}
+
+TEST_F(MediatorCapabilitiesTest, SelectiveQueriesTreatPermanentErrorsAsUnsupported)
+{
+    std::vector<std::shared_ptr<FakeHandlerFactory>> factories;
+    for (const auto error : {common::DaemonErrorCode::kUnsupportedOperation,
+                             common::DaemonErrorCode::kUnsupportedAlgorithm,
+                             common::DaemonErrorCode::kInvalidArgument})
+    {
+        factories.push_back(std::make_shared<FakeHandlerFactory>(std::set<std::pair<std::string, Algorithm>>{}));
+        factories.back()->Fail("MAC", Algorithm::kHmacSha256, error);
+        Register(
+            "PERMANENT" + std::to_string(factories.size()), common::CryptoProviderType::HARDWARE, factories.back());
+    }
+    auto& mediator = MakeMediator();
+
+    for (int query = 0; query < 2; ++query)
+    {
+        const auto response = QueryCapabilities(mediator, "HMAC-SHA256");
+        ASSERT_EQ(OnlyOperation(response).result, protocol::OPERATION_RESULT_SUCCESS);
+        EXPECT_TRUE(OnlyOperations(OnlyOperation(response)).empty());
+    }
+    for (const auto& factory : factories)
+    {
+        EXPECT_EQ(factory->Calls("MAC", Algorithm::kHmacSha256), 1U);
+    }
+}
+
+TEST_F(MediatorCapabilitiesTest, SelectiveQueriesRetryTransientErrorsOnly)
+{
+    const auto permanent = std::make_shared<FakeHandlerFactory>(std::set<std::pair<std::string, Algorithm>>{});
+    const auto transient = std::make_shared<FakeHandlerFactory>(
+        std::set<std::pair<std::string, Algorithm>>{{"MAC", Algorithm::kHmacSha256}});
+    permanent->Fail("MAC", Algorithm::kHmacSha256, common::DaemonErrorCode::kUnsupportedOperation);
+    // A removed PKCS#11 device maps to kAlgorithmExecutionFailed.
+    transient->Fail("MAC", Algorithm::kHmacSha256, common::DaemonErrorCode::kAlgorithmExecutionFailed);
+    Register("PERMANENT", common::CryptoProviderType::HARDWARE, permanent);
+    Register("TRANSIENT", common::CryptoProviderType::HARDWARE, transient);
+    auto& mediator = MakeMediator();
+
+    for (int query = 0; query < 2; ++query)
+    {
+        const auto response = QueryCapabilities(mediator, "HMAC-SHA256");
+        EXPECT_EQ(OnlyOperation(response).result,
+                  static_cast<protocol::OperationResult>(CryptoErrorCode::kOperationFailed));
+    }
+    EXPECT_EQ(permanent->Calls("MAC", Algorithm::kHmacSha256), 1U);
+    EXPECT_EQ(transient->Calls("MAC", Algorithm::kHmacSha256), 2U);
+
+    transient->Recover("MAC", Algorithm::kHmacSha256);
+    const auto recovered = QueryCapabilities(mediator, "HMAC-SHA256");
+    ASSERT_EQ(OnlyOperation(recovered).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(OnlyOperations(OnlyOperation(recovered)), std::vector<std::string>{"MAC"});
+    EXPECT_EQ(permanent->Calls("MAC", Algorithm::kHmacSha256), 1U);
 }
 
 TEST_F(MediatorCapabilitiesTest, SelectiveQueriesCacheKeyProbesIndependently)

@@ -150,107 +150,105 @@ std::size_t CatalogIndex(const ::score::crypto::AlgorithmDescriptor& algorithm)
     return static_cast<std::size_t>(std::distance(std::begin(score::crypto::kAlgorithmCatalog), row));
 }
 
-struct CapabilityCollection
-{
-    std::vector<std::string_view> operations;
-    std::optional<common::DaemonErrorCode> error;
-    bool retry_pending{false};
-};
+constexpr std::size_t kCapabilityOperationCount = std::size(kCapabilityContexts) + std::size(kCapabilityKeyOperations);
 
-template <typename Probe>
-CapabilityCollection CollectCapabilitiesWith(const std::vector<std::shared_ptr<IProvider>>& providers,
-                                             const ::score::crypto::AlgorithmDescriptor& algorithm,
-                                             Probe&& probe)
+std::string_view OperationName(std::size_t operation)
 {
-    std::array<bool, std::size(kCapabilityContexts) + std::size(kCapabilityKeyOperations)> accepted{};
-    std::array<std::optional<common::DaemonErrorCode>, std::size(accepted)> errors{};
-    CapabilityCollection result;
-    for (const auto& provider : providers)
+    return (operation < std::size(kCapabilityContexts))
+               ? kCapabilityContexts.at(operation)
+               : kCapabilityKeyOperations.at(operation - std::size(kCapabilityContexts)).second;
+}
+
+/// Whether a failed probe would fail the same way again: the provider cannot answer for this
+/// operation and algorithm, e.g. its token lacks C_GetMechanismInfo or rejects the mechanism.
+/// Device, session and state errors may clear and are retried.
+constexpr bool IsPermanentProbeError(common::DaemonErrorCode error) noexcept
+{
+    return (error == common::DaemonErrorCode::kUnsupportedOperation) ||
+           (error == common::DaemonErrorCode::kUnsupportedAlgorithm) ||
+           (error == common::DaemonErrorCode::kInvalidArgument);
+}
+
+/// Asks @p provider whether it supports capability operation @p operation for @p algorithm.
+///
+/// Requires kCrypto for handler-factory operations and kKeyManagement for key-factory operations;
+/// a missing service or factory means unsupported.
+Expected<bool, common::DaemonErrorCode> ProbeOperation(IProvider& provider,
+                                                       std::size_t operation,
+                                                       const ::score::crypto::AlgorithmDescriptor& algorithm)
+{
+    const auto capabilities = provider.GetProviderCapabilities();
+    if (operation < std::size(kCapabilityContexts))
     {
-        const auto accept = [&](std::size_t index, std::string_view name, const auto& query) {
-            const auto supported = probe(provider->GetProviderId(), index, query);
-            if (!supported.has_value())
-            {
-                score::mw::log::LogError()
-                    << "[PROVIDER_QUERY] " << provider->GetProviderName() << ": failed to query " << name << " "
-                    << algorithm.name << ", error=" << static_cast<std::uint32_t>(supported.error());
-                result.retry_pending = true;
-                if (!errors.at(index).has_value())
-                {
-                    errors.at(index) = supported.error();
-                }
-            }
-            else
-            {
-                accepted.at(index) = accepted.at(index) || supported.value();
-            }
-        };
-        const auto capabilities = provider->GetProviderCapabilities();
-        if (common::HasCapability(capabilities, common::ProviderCapability::kCrypto))
+        if (!common::HasCapability(capabilities, common::ProviderCapability::kCrypto))
         {
-            std::shared_ptr<handler::ICryptoHandlerFactory> factory;
-            bool loaded{false};
-            for (std::size_t i = 0U; i < std::size(kCapabilityContexts); ++i)
-            {
-                accept(i, kCapabilityContexts.at(i), [&]() -> Expected<bool, common::DaemonErrorCode> {
-                    if (!loaded)
-                    {
-                        factory = provider->GetCryptoHandlerFactory();
-                        loaded = true;
-                    }
-                    return (factory == nullptr)
-                               ? Expected<bool, common::DaemonErrorCode>{false}
-                               : factory->IsAlgorithmSupported(common::HandlerId{kCapabilityContexts.at(i)}, algorithm);
-                });
-            }
+            return false;
         }
-        if (common::HasCapability(capabilities, common::ProviderCapability::kKeyManagement))
+        const auto factory = provider.GetCryptoHandlerFactory();
+        if (factory == nullptr)
         {
-            std::shared_ptr<key_management::IKeyFactory> factory;
-            bool loaded{false};
-            for (std::size_t i = 0U; i < std::size(kCapabilityKeyOperations); ++i)
-            {
-                accept(std::size(kCapabilityContexts) + i,
-                       kCapabilityKeyOperations.at(i).second,
-                       [&]() -> Expected<bool, common::DaemonErrorCode> {
-                           if (!loaded)
-                           {
-                               factory = provider->GetKeyFactory();
-                               loaded = true;
-                           }
-                           return (factory == nullptr)
-                                      ? Expected<bool, common::DaemonErrorCode>{false}
-                                      : factory->IsOperationSupported(kCapabilityKeyOperations.at(i).first, algorithm);
-                       });
-            }
+            return false;
         }
+        return factory->IsAlgorithmSupported(common::HandlerId{kCapabilityContexts.at(operation)}, algorithm);
     }
-    for (std::size_t i = 0U; i < accepted.size(); ++i)
+    if (!common::HasCapability(capabilities, common::ProviderCapability::kKeyManagement))
     {
-        if (!accepted.at(i) && errors.at(i).has_value())
-        {
-            result.error = errors.at(i);
-            break;
-        }
+        return false;
     }
-    for (std::size_t i = 0U; i < std::size(kCapabilityContexts); ++i)
+    const auto factory = provider.GetKeyFactory();
+    if (factory == nullptr)
     {
-        if (accepted.at(i))
-        {
-            result.operations.push_back(kCapabilityContexts.at(i));
-        }
+        return false;
     }
-    for (std::size_t i = 0U; i < std::size(kCapabilityKeyOperations); ++i)
-    {
-        if (accepted.at(std::size(kCapabilityContexts) + i))
-        {
-            result.operations.push_back(kCapabilityKeyOperations.at(i).second);
-        }
-    }
-    return result;
+    return factory->IsOperationSupported(kCapabilityKeyOperations.at(operation - std::size(kCapabilityContexts)).first,
+                                         algorithm);
 }
 
 }  // namespace
+
+static_assert(kCapabilityOperationCount <= ProbeCache::kMaxOperations, "ProbeCache cannot hold every operation");
+
+void ProbeCache::Retain(const std::vector<common::ProviderId>& ids)
+{
+    for (auto it = m_results.begin(); it != m_results.end();)
+    {
+        it = (std::find(ids.begin(), ids.end(), it->first) == ids.end()) ? m_results.erase(it) : std::next(it);
+    }
+    m_retry_pending = false;
+}
+
+std::optional<bool> ProbeCache::Find(common::ProviderId provider, std::size_t row, std::size_t operation) const
+{
+    const auto it = m_results.find(provider);
+    if ((it == m_results.end()) || (row >= it->second.size()))
+    {
+        return std::nullopt;
+    }
+    return it->second[row].at(operation);
+}
+
+void ProbeCache::Store(common::ProviderId provider,
+                       std::size_t row,
+                       std::size_t operation,
+                       const Expected<bool, common::DaemonErrorCode>& result)
+{
+    if (!result.has_value())
+    {
+        m_retry_pending = true;
+        return;
+    }
+    auto& rows = m_results[provider];
+    if (rows.size() <= row)
+    {
+        rows.resize(std::size(score::crypto::kAlgorithmCatalog));
+    }
+    rows.at(row).at(operation) = result.value();
+}
+
+bool ProbeCache::RetryPending() const
+{
+    return m_retry_pending;
+}
 
 std::vector<std::shared_ptr<IProvider>> InitializedProviders(const ProviderManager::Sptr& provider_manager)
 {
@@ -270,20 +268,6 @@ std::vector<std::shared_ptr<IProvider>> InitializedProviders(const ProviderManag
     return providers;
 }
 
-Expected<std::vector<std::string_view>, common::DaemonErrorCode> CollectCapabilities(
-    const std::vector<std::shared_ptr<IProvider>>& providers,
-    const ::score::crypto::AlgorithmDescriptor& algorithm)
-{
-    auto result = CollectCapabilitiesWith(providers, algorithm, [](auto /*id*/, auto /*index*/, const auto& query) {
-        return query();
-    });
-    if (result.error.has_value())
-    {
-        return make_unexpected(result.error.value());
-    }
-    return std::move(result.operations);
-}
-
 ProviderCapabilitySnapshot::ProviderCapabilitySnapshot(ProviderManager::Sptr provider_manager)
     : m_provider_manager{std::move(provider_manager)}
 {
@@ -295,49 +279,68 @@ ProviderCapabilitySnapshot::Get() const
     std::lock_guard<std::mutex> lock(m_mutex);
     const auto ids = (m_provider_manager == nullptr) ? std::vector<common::ProviderId>{}
                                                      : m_provider_manager->InitializedProviderIds();
-    if ((m_data != nullptr) && (ids == m_provider_ids) && !m_retry_pending)
+    if ((m_data != nullptr) && (ids == m_provider_ids) && !m_probes.RetryPending())
     {
         return m_data;
     }
 
     auto data = std::make_shared<Data>();
     const auto providers = InitializedProviders(m_provider_manager);
-    for (auto it = m_probes.begin(); it != m_probes.end();)
-    {
-        if (std::find(ids.begin(), ids.end(), it->first) == ids.end())
-        {
-            it = m_probes.erase(it);
-        }
-        else
-        {
-            ++it;
-        }
-    }
+    m_probes.Retain(ids);
     for (const auto& provider : providers)
     {
         const auto& name = provider->GetProviderName();
         data->providers.push_back(Provider{provider->GetProviderId(),
                                            mediator_ops::EncodeProviderType(m_provider_manager->GetProviderType(name)),
                                            std::string{name}});
-        m_probes.try_emplace(provider->GetProviderId(), std::size(score::crypto::kAlgorithmCatalog));
     }
-    data->operations.reserve(std::size(score::crypto::kAlgorithmCatalog));
-    data->errors.reserve(std::size(score::crypto::kAlgorithmCatalog));
-    m_retry_pending = false;
-    for (std::size_t row_index = 0U; row_index < std::size(score::crypto::kAlgorithmCatalog); ++row_index)
+    data->operations.resize(std::size(score::crypto::kAlgorithmCatalog));
+    data->errors.resize(std::size(score::crypto::kAlgorithmCatalog));
+    for (std::size_t row = 0U; row < std::size(score::crypto::kAlgorithmCatalog); ++row)
     {
-        auto result = CollectCapabilitiesWith(
-            providers, score::crypto::kAlgorithmCatalog[row_index], [&](auto id, auto index, const auto& query) {
-                auto& cached = m_probes.at(id).at(row_index).at(index);
-                if (!cached.has_value() || !cached->has_value())
+        const auto& algorithm = score::crypto::kAlgorithmCatalog[row];
+        for (std::size_t operation = 0U; operation < kCapabilityOperationCount; ++operation)
+        {
+            // Supported if any provider confirms it; unknown if none does and a probe failed.
+            bool supported{false};
+            std::optional<common::DaemonErrorCode> error;
+            for (const auto& provider : providers)
+            {
+                auto result = m_probes.Find(provider->GetProviderId(), row, operation);
+                if (!result.has_value())
                 {
-                    cached = query();
+                    auto probed = ProbeOperation(*provider, operation, algorithm);
+                    if (!probed.has_value() && IsPermanentProbeError(probed.error()))
+                    {
+                        score::mw::log::LogWarn()
+                            << "[PROVIDER_QUERY] " << provider->GetProviderName() << ": cannot query "
+                            << OperationName(operation) << " " << algorithm.name
+                            << ", error=" << static_cast<std::uint32_t>(probed.error()) << "; treated as unsupported";
+                        probed = Expected<bool, common::DaemonErrorCode>{false};
+                    }
+                    m_probes.Store(provider->GetProviderId(), row, operation, probed);
+                    if (!probed.has_value())
+                    {
+                        score::mw::log::LogError()
+                            << "[PROVIDER_QUERY] " << provider->GetProviderName() << ": failed to query "
+                            << OperationName(operation) << " " << algorithm.name
+                            << ", error=" << static_cast<std::uint32_t>(probed.error());
+                        error = error.value_or(probed.error());
+                        continue;
+                    }
+                    result = probed.value();
                 }
-                return cached.value();
-            });
-        m_retry_pending = m_retry_pending || result.retry_pending;
-        data->errors.push_back(result.error);
-        data->operations.push_back(std::move(result.operations));
+                supported = supported || result.value();
+            }
+            if (supported)
+            {
+                data->operations[row].push_back(OperationName(operation));
+            }
+            else if (error.has_value() && !data->errors[row].has_value())
+            {
+                data->errors[row] = error;
+            }
+        }
     }
     const bool changed = (m_data == nullptr) || (ids != m_provider_ids) || (data->operations != m_data->operations);
     data->generation =

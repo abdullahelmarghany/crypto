@@ -41,8 +41,9 @@ class OpenSslHandlerFactory final
     ///
     /// Asks the handler class's static IsAlgorithmSupported(), the same check
     /// the corresponding Create*Handler() applies. Creates no handler.
-    [[nodiscard]] bool IsAlgorithmSupported(const common::HandlerId& handlerId,
-                                            const AlgorithmDescriptor& algorithm) const override;
+    [[nodiscard]] Expected<bool, common::DaemonErrorCode> IsAlgorithmSupported(
+        const common::HandlerId& handlerId,
+        const AlgorithmDescriptor& algorithm) const override;
 
     [[nodiscard]] ::score::Result<::score::crypto::daemon::common::Handler::Sptr> CreateKeyManagementHandler() override;
 

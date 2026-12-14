@@ -59,8 +59,9 @@ class OpenSslKeyFactory final : public key_management::IKeyFactory
     ///
     /// Reports KEY_GENERATE only: EC keys on a curve OpenSSL names, RSA keys of a
     /// supported modulus size, Ed25519 keys, and symmetric keys of a known size.
-    [[nodiscard]] bool IsOperationSupported(common::OperationAction operation,
-                                            const AlgorithmDescriptor& algorithm) const override;
+    [[nodiscard]] Expected<bool, common::DaemonErrorCode> IsOperationSupported(
+        common::OperationAction operation,
+        const AlgorithmDescriptor& algorithm) const override;
 
     /// Import raw symmetric key material, a DER-encoded key pair or public key, or a raw EC public point.
     ///

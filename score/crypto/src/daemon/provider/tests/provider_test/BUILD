@@ -28,8 +28,8 @@ cc_test(
         "//score/crypto/src/daemon/provider/handler:hash_handler_operations",
         "//score/crypto/src/daemon/provider/score_provider/openssl:provider_openssl_library",
         "//score/tests/utility",
-        "@score_openssl//:openssl",
         "@googletest//:gtest",
+        "@score_openssl//:openssl",
     ],
 )
 
@@ -65,6 +65,8 @@ cc_test(
         "//score/crypto/src/backend:active_pkcs11_backend",  # Selected PKCS#11 backend
         "//score/crypto/src/daemon/common",
         "//score/crypto/src/daemon/common:algorithm_catalog",
+        "//score/crypto/src/daemon/mediator:mediator_operations",
+        "//score/crypto/src/daemon/provider:provider_capability_query",
         "//score/crypto/src/daemon/provider:provider_headers",
         "//score/crypto/src/daemon/provider/handler:hash_handler_operations",
         "//score/crypto/src/daemon/provider/pkcs11:provider_pkcs11_library",

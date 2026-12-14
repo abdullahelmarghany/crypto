@@ -46,8 +46,9 @@ OpenSslHandlerFactory::OpenSslHandlerFactory(std::shared_ptr<key_management::IKe
 {
 }
 
-bool OpenSslHandlerFactory::IsAlgorithmSupported(const common::HandlerId& handlerId,
-                                                 const AlgorithmDescriptor& algorithm) const
+Expected<bool, common::DaemonErrorCode> OpenSslHandlerFactory::IsAlgorithmSupported(
+    const common::HandlerId& handlerId,
+    const AlgorithmDescriptor& algorithm) const
 {
     if (handlerId == common::context_types::kHash)
     {

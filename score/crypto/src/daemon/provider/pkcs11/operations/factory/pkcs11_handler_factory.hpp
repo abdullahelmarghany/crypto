@@ -58,8 +58,9 @@ class Pkcs11HandlerFactory final : public handler::ICryptoHandlerFactory
     /// Checks the handler's static algorithm support and that the selected
     /// token implements the PKCS#11 mechanism with the operation's CKF_* flags.
     /// Opens no session.
-    [[nodiscard]] bool IsAlgorithmSupported(const common::HandlerId& handlerId,
-                                            const AlgorithmDescriptor& algorithm) const override;
+    [[nodiscard]] Expected<bool, common::DaemonErrorCode> IsAlgorithmSupported(
+        const common::HandlerId& handlerId,
+        const AlgorithmDescriptor& algorithm) const override;
 
     /// @brief Create a handler for the requested handler/algorithm combination.
     ///

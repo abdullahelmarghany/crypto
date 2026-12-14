@@ -180,6 +180,8 @@ Provider and Capability Discovery
 
 - ``GetProviderInfo(provider_id)`` returns id, ``ProviderType``
   (``kHardware`` or ``kSoftware`` as configured) and name.
+  This is registration metadata: it remains available when the provider
+  has not initialized, and the query does not initialize it or access its factories.
   ``GetProviderInfo(resource)`` does the same for the resource's
   ``primary_provider``. Unknown ids return ``kInvalidArgument``.
 - ``QueryCapabilities(algorithm)`` reports the operations that at least one
@@ -215,16 +217,21 @@ provider of a requested ``ProviderType``.
 The provider package serves the three queries as mediator queries
 (``ProviderInfoQuery``, ``AlgorithmCapabilitiesQuery`` and
 ``SystemCapabilitiesQuery``), which ``ProviderQueryRegistrar`` registers
-when the daemon creates the mediator. All three read one
+when the daemon creates the mediator. Provider info reads the manager's
+registration metadata. The two capability queries share one
 ``ProviderCapabilitySnapshot``: the initialized providers and, per catalog
-row, the operations they accept. The snapshot is taken on the first query,
+row, the operations they accept. The snapshot is taken on the first capability query,
 after the daemon has initialized its providers at startup. Each later query
 only compares the set of initialized providers with the snapshot's, a
 read-only check that never initializes a provider; the snapshot is rebuilt
 when the set has changed, for example after a hardware provider that failed
 at startup came up on a later context creation. Otherwise queries are
 answered from the snapshot, so a client cannot make the daemon retry a
-failed provider or query a token's mechanisms per request. The mediator
+failed provider or query a token's mechanisms per request after a successful build.
+Unsupported mechanisms are reported as unsupported, but a backend error
+such as PKCS#11 ``CKR_DEVICE_ERROR`` is logged and returned to the caller.
+The failed build is not published or cached; a subsequent query retries it,
+even if the initialized-provider set did not change. The mediator
 only dispatches the operation codes.
 
 A single IPC reply is limited to about 2 KiB, which the full system listing

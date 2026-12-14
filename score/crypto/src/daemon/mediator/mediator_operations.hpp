@@ -288,14 +288,14 @@ inline control_plane::protocol::OperationIdentifier GetTrustStoreMemberObject()
 //           param[0]: uint16     — provider id
 //           param[1]: uint8      — wire ProviderType (0 = default, 1 = hardware, 2 = software)
 //           param[2]: DataBuffer — provider name (UTF-8, not NUL-terminated)
-inline constexpr OperationAction PROVIDER_INFO = 9;
+inline constexpr OperationAction PROVIDER_INFO = 11;
 
 // QUERY_CAPABILITIES
 // Request:  string — algorithm name, as in the algorithm catalog
 // Response: status_code (SUCCESS)
 //           param[0]: uint16 — operation count N; 0 if no provider accepts this name
-//           N times:  DataBuffer operation name (see capability_operations)
-inline constexpr OperationAction QUERY_CAPABILITIES = 10;
+//           N times:  DataBuffer operation name
+inline constexpr OperationAction QUERY_CAPABILITIES = 12;
 
 // SYSTEM_CAPABILITIES
 // Request:  param[0]: uint16 — cursor; 0 for the first page, then the cursor
@@ -310,7 +310,7 @@ inline constexpr OperationAction QUERY_CAPABILITIES = 10;
 //           then:     uint16 — algorithm count A
 //           A times:  DataBuffer algorithm name (UTF-8, not NUL-terminated),
 //                     uint16 operation count N (never 0),
-//                     N times DataBuffer operation name (see capability_operations)
+//                     N times DataBuffer operation name
 // Effect:   Lists the providers and every catalog algorithm at least one of
 //           them accepts, in catalog order. One reply must fit the IPC frame,
 //           so the list is split into pages: the cursor walks the providers
@@ -321,22 +321,10 @@ inline constexpr OperationAction QUERY_CAPABILITIES = 10;
 //           kInvalidOperation if the providers changed since the first page
 //           (the generation is stale): start again from cursor 0;
 //           kInsufficientBufferSize if a single entry does not fit one page.
-inline constexpr OperationAction SYSTEM_CAPABILITIES = 11;
+inline constexpr OperationAction SYSTEM_CAPABILITIES = 13;
 
 /// Next-cursor value SYSTEM_CAPABILITIES returns after the last page.
 inline constexpr std::uint16_t kSystemCapabilitiesDone = 0U;
-
-/// Operation names reported by QUERY_CAPABILITIES and SYSTEM_CAPABILITIES.
-///
-/// An algorithm reports the context type (common::context_types, e.g. "HASH",
-/// "SIGN") of every context a provider would create for it, followed by
-/// kGenerateKey if a provider generates keys for it. The client passes the
-/// names through to AlgorithmCapabilities::operations unchanged, so a new
-/// operation needs no client change.
-namespace capability_operations
-{
-inline constexpr std::string_view kGenerateKey = "GENERATE_KEY";
-}  // namespace capability_operations
 
 inline control_plane::protocol::OperationIdentifier GetProviderInfo()
 {

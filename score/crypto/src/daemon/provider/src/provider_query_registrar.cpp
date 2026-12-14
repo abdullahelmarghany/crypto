@@ -31,9 +31,9 @@ bool ProviderQueryRegistrar::Register(common::MediatorRegistries& registries) co
 {
     namespace mediator_ops = mediator::operations;
     auto& queries = registries.mediator_queries;
-    // One snapshot for all three, so they answer consistently.
+    // The capability queries share one snapshot; provider info only needs registration metadata.
     const auto snapshot = std::make_shared<const ProviderCapabilitySnapshot>(m_provider_manager);
-    return queries.Register(mediator_ops::PROVIDER_INFO, std::make_shared<ProviderInfoQuery>(snapshot)) &&
+    return queries.Register(mediator_ops::PROVIDER_INFO, std::make_shared<ProviderInfoQuery>(m_provider_manager)) &&
            queries.Register(mediator_ops::QUERY_CAPABILITIES, std::make_shared<AlgorithmCapabilitiesQuery>(snapshot)) &&
            queries.Register(mediator_ops::SYSTEM_CAPABILITIES, std::make_shared<SystemCapabilitiesQuery>(snapshot));
 }

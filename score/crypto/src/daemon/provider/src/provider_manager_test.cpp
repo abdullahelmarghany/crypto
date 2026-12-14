@@ -243,7 +243,7 @@ TEST(ProviderManagerInitStateTest, RegisteredIdIsResolvedWithoutInitialization)
 TEST(ProviderManagerInitStateTest, InitializedProviderIdsListsOnlyInitializedProvidersWithoutInitializing)
 {
     score::crypto::daemon::config::Config config;
-    provider::ProviderManager mgr(config.GetProviderInitConfig());
+    provider::ProviderManager mgr(config.GetProviderRoutingPolicy());
 
     ASSERT_TRUE(mgr.RegisterProvider("OK_PROVIDER",
                                      std::make_shared<ConfigurableStubProvider>("OK_PROVIDER", 0, false),
@@ -261,7 +261,7 @@ TEST(ProviderManagerInitStateTest, InitializedProviderIdsListsOnlyInitializedPro
 TEST(ProviderManagerRegistrationTest, RejectsNameThatDoesNotFitProviderInfo)
 {
     score::crypto::daemon::config::Config config;
-    provider::ProviderManager mgr(config.GetProviderInitConfig());
+    provider::ProviderManager mgr(config.GetProviderRoutingPolicy());
 
     const std::string longest(common::kMaxProviderNameLength, 'N');
     const std::string too_long(common::kMaxProviderNameLength + 1U, 'N');

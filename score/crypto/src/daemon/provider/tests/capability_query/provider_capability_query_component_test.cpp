@@ -78,7 +78,8 @@ class FakeHandlerFactory final : public provider::handler::ICryptoHandlerFactory
                                                       MakeError(CryptoErrorCode::kUnsupportedOperation)};
     }
 
-    bool IsAlgorithmSupported(const common::HandlerId& handlerId, const AlgorithmDescriptor& algorithm) const override
+    Expected<bool, common::DaemonErrorCode> IsAlgorithmSupported(const common::HandlerId& handlerId,
+                                                                 const AlgorithmDescriptor& algorithm) const override
     {
         return m_supported.count({std::string{handlerId}, algorithm.id}) != 0U;
     }
@@ -93,7 +94,8 @@ class FakeKeyFactory final : public key_management::IKeyFactory
   public:
     explicit FakeKeyFactory(std::set<Algorithm> supported) : m_supported{std::move(supported)} {}
 
-    bool IsOperationSupported(common::OperationAction operation, const AlgorithmDescriptor& algorithm) const override
+    Expected<bool, common::DaemonErrorCode> IsOperationSupported(common::OperationAction operation,
+                                                                 const AlgorithmDescriptor& algorithm) const override
     {
         return (operation == key_management::operations::KEY_GENERATE) && (m_supported.count(algorithm.id) != 0U);
     }
@@ -119,8 +121,9 @@ class AcceptAllHandlerFactory final : public provider::handler::ICryptoHandlerFa
                                                       MakeError(CryptoErrorCode::kUnsupportedOperation)};
     }
 
-    bool IsAlgorithmSupported(const common::HandlerId& /*handlerId*/,
-                              const AlgorithmDescriptor& /*algorithm*/) const override
+    Expected<bool, common::DaemonErrorCode> IsAlgorithmSupported(
+        const common::HandlerId& /*handlerId*/,
+        const AlgorithmDescriptor& /*algorithm*/) const override
     {
         ++m_calls;
         return true;
@@ -358,7 +361,7 @@ class MediatorCapabilitiesTest : public ::testing::Test
     }
 
     std::shared_ptr<provider::ProviderManager> m_manager{
-        std::make_shared<provider::ProviderManager>(config::Config{}.GetProviderInitConfig())};
+        std::make_shared<provider::ProviderManager>(config::Config{}.GetProviderRoutingPolicy())};
     common::ProviderId m_next_id{0U};
     std::shared_ptr<IMediator> m_mediator;
 };
@@ -405,14 +408,24 @@ TEST_F(MediatorCapabilitiesTest, ProviderInfoRejectsUnknownAndOutOfRangeIds)
     }
 }
 
-TEST_F(MediatorCapabilitiesTest, ProviderInfoRejectsProviderThatFailedToInitialize)
+TEST_F(MediatorCapabilitiesTest, ProviderInfoReportsRegisteredProviderWithoutInitializingIt)
 {
-    Register("SW_PROV", common::CryptoProviderType::SOFTWARE, nullptr);
-    Register("BROKEN", common::CryptoProviderType::HARDWARE, nullptr, nullptr, /*fail_init=*/true);
+    auto broken = std::make_shared<StubProvider>("BROKEN", 0U, nullptr, nullptr, /*fail_init=*/true);
+    ASSERT_TRUE(m_manager->RegisterProvider("BROKEN", broken, common::CryptoProviderType::HARDWARE));
     auto& mediator = MakeMediator();
+    const auto init_attempts = broken->InitAttempts();
 
-    const auto response = ProviderInfo(mediator, 1U);
-    EXPECT_EQ(OnlyOperation(response).result, kInvalidArgument);
+    const auto response = ProviderInfo(mediator, 0U);
+    const auto& op = OnlyOperation(response);
+    EXPECT_EQ(op.result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(broken->InitAttempts(), init_attempts);
+    EXPECT_EQ(broken->HandlerFactoryQueries(), 0U);
+    EXPECT_EQ(broken->KeyFactoryQueries(), 0U);
+    ASSERT_EQ(op.parameters.size(), 3U);
+    EXPECT_EQ(std::get<std::uint16_t>(op.parameters[0]), 0U);
+    EXPECT_EQ(std::get<std::uint8_t>(op.parameters[1]), 1U);
+    EXPECT_EQ(ToString(op.parameters[2]), "BROKEN");
+    EXPECT_TRUE(ListedProviders(mediator).empty());
 }
 
 TEST_F(MediatorCapabilitiesTest, ProviderInfoRejectsMissingOrMistypedId)
@@ -805,7 +818,7 @@ TEST_F(MediatorCapabilitiesTest, RepeatedQueriesDoNotAskTheProvidersAgain)
     {
         EXPECT_EQ(ListedProviders(mediator), std::vector<std::string>{"SW_PROV"});
         EXPECT_EQ(OnlyOperation(QueryCapabilities(mediator, "AES-128-GCM")).result, protocol::OPERATION_RESULT_SUCCESS);
-        EXPECT_EQ(OnlyOperation(ProviderInfo(mediator, 0U)).result, kInvalidArgument);
+        EXPECT_EQ(OnlyOperation(ProviderInfo(mediator, 0U)).result, protocol::OPERATION_RESULT_SUCCESS);
         EXPECT_EQ(OnlyOperation(ProviderInfo(mediator, 1U)).result, protocol::OPERATION_RESULT_SUCCESS);
     }
 
@@ -815,7 +828,7 @@ TEST_F(MediatorCapabilitiesTest, RepeatedQueriesDoNotAskTheProvidersAgain)
 
 // A provider that failed at startup and was initialized later, here by a
 // lookup as a context creation retry does, is reported from then on.
-TEST_F(MediatorCapabilitiesTest, ProviderInitializedLaterIsReportedFromThenOn)
+TEST_F(MediatorCapabilitiesTest, CapabilitiesAppearAfterProviderInitializes)
 {
     const auto late = std::make_shared<StubProvider>(
         "LATE",
@@ -826,7 +839,7 @@ TEST_F(MediatorCapabilitiesTest, ProviderInitializedLaterIsReportedFromThenOn)
     ASSERT_TRUE(m_manager->RegisterProvider("LATE", late, common::CryptoProviderType::HARDWARE));
     auto& mediator = MakeMediator();
 
-    EXPECT_EQ(OnlyOperation(ProviderInfo(mediator, 0U)).result, kInvalidArgument);
+    EXPECT_EQ(OnlyOperation(ProviderInfo(mediator, 0U)).result, protocol::OPERATION_RESULT_SUCCESS);
     EXPECT_TRUE(OnlyOperations(OnlyOperation(QueryCapabilities(mediator, "SHA256"))).empty());
     EXPECT_TRUE(ListedProviders(mediator).empty());
 

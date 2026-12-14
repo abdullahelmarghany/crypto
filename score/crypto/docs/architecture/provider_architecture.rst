@@ -257,46 +257,62 @@ Directory Layout
    provider/
    ├── i_provider.hpp                     ← IProvider interface
    ├── i_provider_factory.hpp             ← IProviderFactory interface
-   ├── provider_manager.hpp/.cpp          ← Provider registry & lifecycle
-   ├── provider_manager_factory.hpp/.cpp  ← Build-time factory wiring
-   ├── provider_capability_query.hpp/.cpp ← Mediator queries for PROVIDER_INFO / QUERY_CAPABILITIES / SYSTEM_CAPABILITIES
-   ├── provider_query_registrar.hpp/.cpp  ← Registers those queries with the mediator
+   ├── provider_manager.hpp               ← Provider registry & lifecycle
+   ├── provider_manager_factory.hpp       ← Build-time factory wiring
+   ├── provider_capability_query.hpp      ← Provider metadata queries and capability snapshot
+   ├── provider_query_registrar.hpp       ← Registers those queries with the mediator
+   ├── src/                              ← Implementations of the provider-level classes above
    ├── handler/
-   │   ├── i_handler.hpp                  ← Handler interface
    │   ├── i_crypto_handler_factory.hpp   ← Factory interface
-   │   ├── handler_init_params.hpp
-   │   ├── context_data_node.hpp
    │   ├── operations/
    │   │   ├── hash_handler_operations.hpp  ← Shared hash OperationAction constants
-   │   │   └── mac_handler_operations.hpp   ← Shared MAC OperationAction constants
+   │   │   ├── mac_handler_operations.hpp   ← Shared MAC OperationAction constants
+   │   │   └── ...                         ← Cipher, sign, verify and random operations
    │   └── src/
-   │       ├── handler_utils.hpp/.cpp
-   │       └── context_data_node.cpp
+   │       └── handler_utils.hpp/.cpp
    ├── executors/
-   │   ├── key_mgmt_executor.hpp/.cpp     ← Shared KM executor (both families)
+   │   ├── key_mgmt_executor.hpp         ← Shared KM executor (both families)
    │   ├── key_mgmt_context.hpp
-   │   └── key_mgmt_request_parser.hpp
+   │   ├── key_mgmt_request_parser.hpp
+   │   └── src/                          ← Executor implementations
    ├── score_provider/
-   │   ├── score_provider_config.hpp/.cpp ← Config / visitor
-   │   ├── score_provider_factory.hpp/.cpp
+   │   ├── score_provider_config.hpp      ← Config / visitor
+   │   ├── score_provider_factory.hpp
    │   ├── score_provider.hpp             ← Abstract base provider
    │   ├── score_backend_adapter.hpp      ← Backend adapter interface
+   │   ├── src/                          ← Config, factory and base-provider implementations
    │   ├── operations/                    ← Score*Handler + *Executor bases
    │   │   ├── hash/
    │   │   ├── mac/
    │   │   ├── key_management/
-   │   │   └── factory/
-   │   └── openssl/                       ← OpenSSL concrete provider
-   │       ├── provider_openssl.hpp/.cpp
-   │       ├── operations/                ← OpenSsl*Handler implementations
-   │       ├── key_management/            ← OpenSslKeyHandler, OpenSslKeyFactory
-   │       └── detail/
-   └── pkcs11/                            ← PKCS#11 provider family
-       ├── pkcs11_token_config.hpp/.cpp   ← Token config / visitor
-       ├── pkcs11_provider_factory.hpp/.cpp
-       ├── pkcs11_provider.hpp/.cpp
-       ├── pkcs11_module.hpp/.cpp
-       ├── pkcs11_session_guard.hpp
-       ├── operations/
-       ├── key_management/
-       └── detail/
+   │   │   ├── factory/
+   │   │   └── ...                       ← Cipher, sign, verify and random
+   │   ├── openssl/                       ← OpenSSL concrete provider
+   │   │   ├── provider_openssl.hpp/.cpp
+   │   │   ├── operations/                ← OpenSsl*Handler implementations
+   │   │   ├── key_management/            ← OpenSslKeyHandler, OpenSslKeyFactory
+   │   │   ├── cert_management/
+   │   │   └── detail/
+   │   └── pqc_provider/                  ← Post-quantum provider
+   │       ├── pqc_provider.hpp/.cpp
+   │       ├── operations/
+   │       ├── key_management/
+   │       └── tests/
+   ├── pkcs11/                            ← PKCS#11 provider family
+   │   ├── pkcs11_token_config.hpp        ← Token config / visitor
+   │   ├── pkcs11_provider_factory.hpp
+   │   ├── pkcs11_provider.hpp
+   │   ├── pkcs11_module.hpp
+   │   ├── pkcs11_session_guard.hpp
+   │   ├── src/                          ← Token config, factory, provider and module implementations
+   │   ├── operations/
+   │   ├── key_management/
+   │   └── detail/
+   └── tests/
+       ├── provider_test/                ← Backend/provider tests
+       └── capability_query/             ← Provider query component tests through the mediator
+
+The handler interface, context nodes and initialization parameters are under
+``common/context/``, not the provider's ``handler/`` directory. Headers at a
+subsystem root generally have implementations under its ``src/`` directory;
+the OpenSSL and PQC concrete-provider implementations are colocated.

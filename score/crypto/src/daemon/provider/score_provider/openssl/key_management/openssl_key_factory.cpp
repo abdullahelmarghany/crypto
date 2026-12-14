@@ -35,8 +35,9 @@ constexpr std::string_view kLogPrefix = "[OPENSSL_KEY_FACTORY] ";
 OpenSslKeyFactory::OpenSslKeyFactory(common::ProviderId provider_id) : m_provider_id(provider_id) {};
 
 // Same decisions as GenerateKey() and the per-family generators, without generating a key.
-bool OpenSslKeyFactory::IsOperationSupported(common::OperationAction operation,
-                                             const AlgorithmDescriptor& algorithm) const
+Expected<bool, common::DaemonErrorCode> OpenSslKeyFactory::IsOperationSupported(
+    common::OperationAction operation,
+    const AlgorithmDescriptor& algorithm) const
 {
     if (operation != key_management::operations::KEY_GENERATE)
     {

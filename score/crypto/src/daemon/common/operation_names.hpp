@@ -103,9 +103,9 @@ constexpr std::string_view ActionName(OperationActor actor, OperationAction acti
     constexpr OperationAction kMediatorResolveResource = 3;
     constexpr OperationAction kMediatorShmSetup = 4;
     constexpr OperationAction kMediatorShmDestroyObject = 5;
-    constexpr OperationAction kMediatorProviderInfo = 9;
-    constexpr OperationAction kMediatorQueryCapabilities = 10;
-    constexpr OperationAction kMediatorSystemCapabilities = 11;
+    constexpr OperationAction kMediatorProviderInfo = 11;
+    constexpr OperationAction kMediatorQueryCapabilities = 12;
+    constexpr OperationAction kMediatorSystemCapabilities = 13;
 
     namespace hash_ops = provider::handler::hash_handler_operations;
     namespace mac_ops = provider::handler::mac_handler_operations;

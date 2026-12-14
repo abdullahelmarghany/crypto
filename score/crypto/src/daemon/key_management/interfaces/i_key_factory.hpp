@@ -69,9 +69,11 @@ class IKeyFactory
     /// @param operation Key management operation code (key_management::operations, e.g. KEY_GENERATE).
     /// @param algorithm Catalog row the operation would be called with.
     ///
+    /// Returns false for unsupported operations, or a backend error if support cannot be determined.
     /// Default: false, for factories that do not report capabilities.
-    [[nodiscard]] virtual bool IsOperationSupported(common::OperationAction /*operation*/,
-                                                    const ::score::crypto::AlgorithmDescriptor& /*algorithm*/) const
+    [[nodiscard]] virtual Expected<bool, common::DaemonErrorCode> IsOperationSupported(
+        common::OperationAction /*operation*/,
+        const ::score::crypto::AlgorithmDescriptor& /*algorithm*/) const
     {
         return false;
     }

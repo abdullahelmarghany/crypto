@@ -48,8 +48,8 @@ cc_test(
 )
 
 cc_test(
-    name = "crypto_context_capabilities_test",
-    srcs = ["src/api/crypto_context_capabilities_test.cpp"],
+    name = "crypto_context_impl_capabilities_test",
+    srcs = ["src/api/crypto_context_impl_capabilities_test.cpp"],
     deps = [
         ":crypto_stack",
         "//score/crypto/common:crypto_common",

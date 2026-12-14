@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <set>
 #include <string_view>
 
 namespace score::crypto::daemon::mediator::operations
@@ -51,9 +52,9 @@ TEST(MediatorOperationIdentifierTest, ActionValuesAreStableAndBelowCustomRange)
     EXPECT_EQ(RESOLVE_RESOURCE, 3U);
     EXPECT_EQ(SHM_SETUP, 4U);
     EXPECT_EQ(SHM_DESTROY_OBJECT, 5U);
-    EXPECT_EQ(PROVIDER_INFO, 9U);
-    EXPECT_EQ(QUERY_CAPABILITIES, 10U);
-    EXPECT_EQ(SYSTEM_CAPABILITIES, 11U);
+    EXPECT_EQ(PROVIDER_INFO, 11U);
+    EXPECT_EQ(QUERY_CAPABILITIES, 12U);
+    EXPECT_EQ(SYSTEM_CAPABILITIES, 13U);
     for (const auto action : {CTX_CREATE,
                               CTX_CLOSE,
                               RESOLVE_RESOURCE,
@@ -75,6 +76,24 @@ TEST(MediatorOperationIdentifierTest, ProviderQueriesAreNotBuiltInActions)
     {
         EXPECT_EQ(std::find(kBuiltInActions.begin(), kBuiltInActions.end(), action), kBuiltInActions.end()) << action;
     }
+}
+
+TEST(MediatorOperationIdentifierTest, QueryCodesDoNotOverlapOtherSubsystems)
+{
+    const std::set<OperationAction> actions{CTX_CREATE,
+                                            CTX_CLOSE,
+                                            RESOLVE_RESOURCE,
+                                            SHM_SETUP,
+                                            SHM_DESTROY_OBJECT,
+                                            GET_CERTIFICATE_OBJECT,
+                                            GET_CERT_SLOT_OBJECT,
+                                            GET_CERTIFICATE_PUBLIC_KEY,
+                                            GET_TRUST_STORE_MEMBER_ID_LIST,
+                                            GET_TRUST_STORE_MEMBER_OBJECT,
+                                            PROVIDER_INFO,
+                                            QUERY_CAPABILITIES,
+                                            SYSTEM_CAPABILITIES};
+    EXPECT_EQ(actions.size(), 13U);
 }
 
 // operation_names.hpp keeps its own copy of these values; a mismatch would log the wrong name.

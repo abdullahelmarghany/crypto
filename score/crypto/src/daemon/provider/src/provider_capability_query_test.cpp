@@ -12,7 +12,7 @@
  ********************************************************************************/
 
 // Unit tests for the provider queries and their registrar, without a mediator.
-// The answers themselves are covered through the mediator in mediator_capabilities_test.
+// The answers themselves are covered in provider_capability_query_component_test.
 
 #include "score/crypto/src/daemon/provider/provider_capability_query.hpp"
 #include "score/crypto/src/daemon/provider/provider_query_registrar.hpp"
@@ -112,7 +112,7 @@ TEST(ProviderQueryTest, WithoutSnapshotReportsNoProviderAndRejectsProviderInfo)
 
     AlgorithmCapabilitiesQuery caps_query{nullptr};
     const auto caps = RunQuery(caps_query, [](auto& b) {
-        b.operation(mediator_ops::QueryCapabilities()).with_in_string("SHA-256");
+        b.operation(mediator_ops::QueryCapabilities()).with_in_string("SHA256");
     });
     ASSERT_EQ(caps.result, protocol::OPERATION_RESULT_SUCCESS);
     ASSERT_EQ(caps.parameters.size(), 1U);
@@ -131,7 +131,7 @@ TEST(ProviderQueryTest, WithoutSnapshotReportsNoProviderAndRejectsProviderInfo)
 
 TEST(ProviderQueryTest, WithEmptyProviderManagerReportsNoProvider)
 {
-    auto manager = std::make_shared<ProviderManager>(config::Config{}.GetProviderInitConfig());
+    auto manager = std::make_shared<ProviderManager>(config::Config{}.GetProviderRoutingPolicy());
     (void)manager->Initialize();
     SystemCapabilitiesQuery query{std::make_shared<const ProviderCapabilitySnapshot>(manager)};
 

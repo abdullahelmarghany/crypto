@@ -33,12 +33,14 @@
 #include "score/crypto/src/daemon/common/algorithm_catalog.hpp"
 #include "score/crypto/src/daemon/common/types.hpp"
 #include "score/crypto/src/daemon/key_management/interfaces/key_management_operations.hpp"
+#include "score/crypto/src/daemon/mediator/mediator_operations.hpp"
 #include "score/crypto/src/daemon/provider/handler/operations/hash_handler_operations.hpp"
 #include "score/crypto/src/daemon/provider/i_provider.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/operations/hash/pkcs11_hash_executor.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/operations/hash/pkcs11_hash_handler.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/pkcs11_module.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/pkcs11_provider.hpp"
+#include "score/crypto/src/daemon/provider/provider_capability_query.hpp"
 #include "score/crypto/tests/pkcs11/pkcs11_test_env_setup.hpp"
 #include "score/tests/utility/test_utility.hpp"
 
@@ -885,6 +887,57 @@ TEST_F(Pkcs11ProviderHashTest, RejectsUnsupportedAlgorithm)
     }
 }
 
+TEST_F(Pkcs11ProviderHashTest, CapabilitySnapshotRetriesAfterMechanismQueryFailure)
+{
+    CK_FUNCTION_LIST_PTR functions{nullptr};
+    ASSERT_EQ(C_GetFunctionList(&functions), CKR_OK);
+    ASSERT_NE(functions, nullptr);
+    struct RestoreMechanismQuery
+    {
+        CK_FUNCTION_LIST& functions;
+        CK_C_GetMechanismInfo original;
+        ~RestoreMechanismQuery()
+        {
+            functions.C_GetMechanismInfo = original;
+        }
+    } restore{*functions, functions->C_GetMechanismInfo};
+
+    auto manager = std::make_shared<provider::ProviderManager>();
+    ASSERT_TRUE(manager->RegisterProvider("PKCS11_TEST", provider_, common::CryptoProviderType::HARDWARE));
+    ASSERT_TRUE(manager->Initialize());
+    provider::AlgorithmCapabilitiesQuery query{std::make_shared<const provider::ProviderCapabilitySnapshot>(manager)};
+    namespace protocol = score::crypto::daemon::control_plane::protocol;
+    protocol::ControlRequestBuilder request_builder;
+    request_builder.forDataNodeId(1U)
+        .operation(score::crypto::daemon::mediator::operations::QueryCapabilities())
+        .with_in_string("SHA256");
+    const auto request = request_builder.build();
+    ASSERT_TRUE(request.has_value());
+
+    functions->C_GetMechanismInfo = [](CK_SLOT_ID, CK_MECHANISM_TYPE, CK_MECHANISM_INFO_PTR) -> CK_RV {
+        return CKR_DEVICE_ERROR;
+    };
+    protocol::OperationResponseBuilder failed_builder;
+    EXPECT_FALSE(query.Handle(request.value(), request->operations.front(), failed_builder));
+    const auto failed = failed_builder.build();
+    ASSERT_TRUE(failed.has_value());
+    ASSERT_EQ(failed->size(), 1U);
+    EXPECT_NE(failed->front().result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_TRUE(failed->front().parameters.empty());
+
+    functions->C_GetMechanismInfo = restore.original;
+    protocol::OperationResponseBuilder recovered_builder;
+    EXPECT_TRUE(query.Handle(request.value(), request->operations.front(), recovered_builder));
+    const auto recovered = recovered_builder.build();
+    ASSERT_TRUE(recovered.has_value());
+    ASSERT_EQ(recovered->size(), 1U);
+    ASSERT_EQ(recovered->front().result, protocol::OPERATION_RESULT_SUCCESS);
+    ASSERT_EQ(recovered->front().parameters.size(), 2U);
+    EXPECT_EQ(std::get<std::uint16_t>(recovered->front().parameters[0]), 1U);
+    const auto& name = std::get<common::OwnedBuffer>(recovered->front().parameters[1]);
+    EXPECT_EQ(std::string(name.begin(), name.end()), "HASH");
+}
+
 TEST_F(Pkcs11ProviderHashTest, QueriesSelectedTokenMechanisms)
 {
     const auto sha256 = provider_->SupportsMechanism(CKM_SHA256, CKF_DIGEST);
@@ -932,10 +985,11 @@ TEST_F(Pkcs11ProviderHashTest, KeyGenerationSupportFollowsTheTokenKeySizeRange)
                                           std::pair{score::crypto::Algorithm::kAes256, CK_ULONG{32U}}})
     {
         const bool in_range = (aes_gen.value()->ulMinKeySize <= bytes) && (bytes <= aes_gen.value()->ulMaxKeySize);
-        EXPECT_EQ(key_factory->IsOperationSupported(score::crypto::daemon::key_management::operations::KEY_GENERATE,
-                                                    *score::crypto::GetAlgorithmDescriptor(algorithm)),
-                  in_range)
-            << bytes;
+        const auto supported =
+            key_factory->IsOperationSupported(score::crypto::daemon::key_management::operations::KEY_GENERATE,
+                                              *score::crypto::GetAlgorithmDescriptor(algorithm));
+        ASSERT_TRUE(supported.has_value()) << bytes;
+        EXPECT_EQ(supported.value(), in_range) << bytes;
     }
 }
 

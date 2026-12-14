@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <utility>
 #include <variant>
 
@@ -74,7 +75,7 @@ constexpr std::array<std::string_view, 6U> kCapabilityContexts{common::context_t
 
 /// Key factory operations reported as capability operations, in reporting order.
 constexpr std::array<std::pair<common::OperationAction, std::string_view>, 1U> kCapabilityKeyOperations{
-    {{key_management::operations::KEY_GENERATE, mediator_ops::capability_operations::kGenerateKey}}};
+    {{key_management::operations::KEY_GENERATE, "GENERATE_KEY"}}};
 
 constexpr bool FitsOperationName(std::string_view name) noexcept
 {
@@ -133,7 +134,7 @@ void AppendOperations(protocol::OperationResponseBuilder& response, const std::v
     }
 }
 
-std::shared_ptr<const ProviderCapabilitySnapshot::Data> Snapshot(
+Expected<std::shared_ptr<const ProviderCapabilitySnapshot::Data>, common::DaemonErrorCode> Snapshot(
     const std::shared_ptr<const ProviderCapabilitySnapshot>& snapshot)
 {
     return (snapshot == nullptr) ? ProviderCapabilitySnapshot{nullptr}.Get() : snapshot->Get();
@@ -169,8 +170,9 @@ std::vector<std::shared_ptr<IProvider>> InitializedProviders(const ProviderManag
     return providers;
 }
 
-std::vector<std::string_view> CollectCapabilities(const std::vector<std::shared_ptr<IProvider>>& providers,
-                                                  const ::score::crypto::AlgorithmDescriptor& algorithm)
+Expected<std::vector<std::string_view>, common::DaemonErrorCode> CollectCapabilities(
+    const std::vector<std::shared_ptr<IProvider>>& providers,
+    const ::score::crypto::AlgorithmDescriptor& algorithm)
 {
     std::array<bool, std::size(kCapabilityContexts)> accepted{};
     std::array<bool, std::size(kCapabilityKeyOperations)> key_accepted{};
@@ -183,8 +185,17 @@ std::vector<std::string_view> CollectCapabilities(const std::vector<std::shared_
             {
                 for (std::size_t i = 0U; i < std::size(kCapabilityContexts); ++i)
                 {
-                    accepted.at(i) = accepted.at(i) || factory->IsAlgorithmSupported(
-                                                           common::HandlerId{kCapabilityContexts.at(i)}, algorithm);
+                    const auto supported =
+                        factory->IsAlgorithmSupported(common::HandlerId{kCapabilityContexts.at(i)}, algorithm);
+                    if (!supported.has_value())
+                    {
+                        score::mw::log::LogError()
+                            << "[PROVIDER_QUERY] " << provider->GetProviderName() << ": failed to query "
+                            << kCapabilityContexts.at(i) << " " << algorithm.name
+                            << ", error=" << static_cast<std::uint32_t>(supported.error());
+                        return make_unexpected(supported.error());
+                    }
+                    accepted.at(i) = accepted.at(i) || supported.value();
                 }
             }
         }
@@ -194,8 +205,17 @@ std::vector<std::string_view> CollectCapabilities(const std::vector<std::shared_
             {
                 for (std::size_t i = 0U; i < std::size(kCapabilityKeyOperations); ++i)
                 {
-                    key_accepted.at(i) = key_accepted.at(i) || key_factory->IsOperationSupported(
-                                                                   kCapabilityKeyOperations.at(i).first, algorithm);
+                    const auto supported =
+                        key_factory->IsOperationSupported(kCapabilityKeyOperations.at(i).first, algorithm);
+                    if (!supported.has_value())
+                    {
+                        score::mw::log::LogError()
+                            << "[PROVIDER_QUERY] " << provider->GetProviderName() << ": failed to query "
+                            << kCapabilityKeyOperations.at(i).second << " " << algorithm.name
+                            << ", error=" << static_cast<std::uint32_t>(supported.error());
+                        return make_unexpected(supported.error());
+                    }
+                    key_accepted.at(i) = key_accepted.at(i) || supported.value();
                 }
             }
         }
@@ -224,7 +244,8 @@ ProviderCapabilitySnapshot::ProviderCapabilitySnapshot(ProviderManager::Sptr pro
 {
 }
 
-std::shared_ptr<const ProviderCapabilitySnapshot::Data> ProviderCapabilitySnapshot::Get() const
+Expected<std::shared_ptr<const ProviderCapabilitySnapshot::Data>, common::DaemonErrorCode>
+ProviderCapabilitySnapshot::Get() const
 {
     const auto ids = (m_provider_manager == nullptr) ? std::vector<common::ProviderId>{}
                                                      : m_provider_manager->InitializedProviderIds();
@@ -247,15 +268,20 @@ std::shared_ptr<const ProviderCapabilitySnapshot::Data> ProviderCapabilitySnapsh
     data->operations.reserve(std::size(score::crypto::kAlgorithmCatalog));
     for (const auto& row : score::crypto::kAlgorithmCatalog)
     {
-        data->operations.push_back(CollectCapabilities(providers, row));
+        auto operations = CollectCapabilities(providers, row);
+        if (!operations.has_value())
+        {
+            return make_unexpected(operations.error());
+        }
+        data->operations.push_back(std::move(operations).value());
     }
     m_provider_ids = ids;
     m_data = std::move(data);
     return m_data;
 }
 
-ProviderInfoQuery::ProviderInfoQuery(std::shared_ptr<const ProviderCapabilitySnapshot> snapshot)
-    : m_snapshot{std::move(snapshot)}
+ProviderInfoQuery::ProviderInfoQuery(ProviderManager::Sptr provider_manager)
+    : m_provider_manager{std::move(provider_manager)}
 {
 }
 
@@ -265,23 +291,31 @@ bool ProviderInfoQuery::Handle(const protocol::ControlRequest& /*request*/,
 {
     const auto* id_param =
         operation.parameters.empty() ? nullptr : std::get_if<std::uint64_t>(&operation.parameters[0]);
-    const auto data = Snapshot(m_snapshot);
-    const auto& providers = data->providers;
-    const auto provider = (id_param == nullptr)
-                              ? providers.end()
-                              : std::find_if(providers.begin(), providers.end(), [id = *id_param](const auto& entry) {
-                                    return entry.id == id;
-                                });
-    if (provider == providers.end())
+    if ((id_param == nullptr) || (*id_param > std::numeric_limits<common::ProviderId>::max()) ||
+        (m_provider_manager == nullptr))
+    {
+        responseBuilder.operation(operation.operationId).return_error(score::crypto::CryptoErrorCode::kInvalidArgument);
+        return false;
+    }
+    std::optional<common::ProviderName> provider_name;
+    m_provider_manager->ForEachProvider([&](const auto& name, const auto&) {
+        const auto id = m_provider_manager->GetRegisteredProviderId(name);
+        if (id.has_value() && (id.value() == *id_param))
+        {
+            provider_name = name;
+        }
+    });
+    if (!provider_name.has_value())
     {
         responseBuilder.operation(operation.operationId).return_error(score::crypto::CryptoErrorCode::kInvalidArgument);
         return false;
     }
 
     responseBuilder.operation(operation.operationId)
-        .return_value_uint16(provider->id)
-        .return_value_uint8(provider->wire_type)
-        .return_value_data_buffer_out(ToBytes(provider->name))
+        .return_value_uint16(static_cast<common::ProviderId>(*id_param))
+        .return_value_uint8(
+            mediator_ops::EncodeProviderType(m_provider_manager->GetProviderType(provider_name.value())))
+        .return_value_data_buffer_out(ToBytes(provider_name.value()))
         .return_success();
     return true;
 }
@@ -310,7 +344,12 @@ bool AlgorithmCapabilitiesQuery::Handle(const protocol::ControlRequest& /*reques
                                : score::crypto::GetAlgorithmDescriptor(*name_param);
     auto& response = responseBuilder.operation(operation.operationId);
     const auto data = Snapshot(m_snapshot);
-    const auto& operations = data->operations;
+    if (!data.has_value())
+    {
+        response.return_error(common::ToCryptoErrorCode(data.error()));
+        return false;
+    }
+    const auto& operations = data.value()->operations;
     const auto row = algorithm.has_value() ? CatalogIndex(algorithm.value()) : operations.size();
     AppendOperations(response, (row < operations.size()) ? operations[row] : std::vector<std::string_view>{});
     response.return_success();
@@ -337,7 +376,12 @@ bool SystemCapabilitiesQuery::Handle(const protocol::ControlRequest& /*request*/
     }
 
     const auto data = Snapshot(m_snapshot);
-    const auto& snapshot = *data;
+    if (!data.has_value())
+    {
+        responseBuilder.operation(operation.operationId).return_error(common::ToCryptoErrorCode(data.error()));
+        return false;
+    }
+    const auto& snapshot = *data.value();
     // A later page must come from the snapshot the first page was cut from.
     if ((*cursor_param != 0U) && (*generation_param != snapshot.generation))
     {

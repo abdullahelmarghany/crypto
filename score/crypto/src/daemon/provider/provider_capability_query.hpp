@@ -41,15 +41,17 @@ namespace score::crypto::daemon::provider
 ///
 /// In reporting order (HASH, MAC, CIPHER, SIGN, VERIFY, RANDOM, GENERATE_KEY); empty if none.
 /// Requires kCrypto for handler-factory operations and kKeyManagement for key-factory operations.
-[[nodiscard]] std::vector<std::string_view> CollectCapabilities(
+[[nodiscard]] Expected<std::vector<std::string_view>, common::DaemonErrorCode> CollectCapabilities(
     const std::vector<std::shared_ptr<IProvider>>& providers,
     const ::score::crypto::AlgorithmDescriptor& algorithm);
 
-/// @brief The initialized providers and their capabilities, shared by the provider queries.
+/// @brief The initialized providers and their capabilities, shared by the capability queries.
 ///
 /// Queries read the stored snapshot rather than the providers, so a client
 /// cannot make the daemon initialize providers or ask the backends (e.g.
-/// PKCS#11 C_GetMechanismInfo) per request. Get() compares the ids of the
+/// PKCS#11 C_GetMechanismInfo) per request after a successful build. A failed
+/// capability lookup is returned without caching and is retried on the next query.
+/// Get() compares the ids of the
 /// initialized providers with the snapshot's, reading their state only, and
 /// takes a new snapshot when they differ: a provider that failed at startup
 /// and was initialized later, e.g. by a context creation retry, is reported
@@ -80,7 +82,8 @@ class ProviderCapabilitySnapshot
     explicit ProviderCapabilitySnapshot(ProviderManager::Sptr provider_manager);
 
     /// @brief The current snapshot; a new one if the initialized providers changed since the last. Thread-safe.
-    [[nodiscard]] std::shared_ptr<const Data> Get() const;
+    /// Backend errors are returned without publishing a partial snapshot; the next query retries.
+    [[nodiscard]] Expected<std::shared_ptr<const Data>, common::DaemonErrorCode> Get() const;
 
   private:
     ProviderManager::Sptr m_provider_manager;
@@ -91,22 +94,22 @@ class ProviderCapabilitySnapshot
 
 /// @brief Serves PROVIDER_INFO: the id, wire type and name of one registered provider.
 ///
-/// Reads the shared ProviderCapabilitySnapshot; thread-safe.
+/// Reads registration metadata without initializing providers or querying their factories.
 class ProviderInfoQuery final : public common::IMediatorQuery
 {
   public:
-    /// @param snapshot Shared provider snapshot; may be null, in which case every request is rejected.
-    explicit ProviderInfoQuery(std::shared_ptr<const ProviderCapabilitySnapshot> snapshot);
+    /// @param provider_manager Registered providers; may be null, in which case every request is rejected.
+    explicit ProviderInfoQuery(ProviderManager::Sptr provider_manager);
 
     [[nodiscard]] bool Handle(const control_plane::protocol::ControlRequest& request,
                               const control_plane::protocol::SingleOperationRequest& operation,
                               control_plane::protocol::OperationResponseBuilder& responseBuilder) override;
 
   private:
-    std::shared_ptr<const ProviderCapabilitySnapshot> m_snapshot;
+    ProviderManager::Sptr m_provider_manager;
 };
 
-/// @brief Serves QUERY_CAPABILITIES: the operations the registered providers accept for one algorithm.
+/// @brief Serves QUERY_CAPABILITIES: the operations the initialized providers accept for one algorithm.
 ///
 /// Reads the shared ProviderCapabilitySnapshot; thread-safe.
 class AlgorithmCapabilitiesQuery final : public common::IMediatorQuery
@@ -123,7 +126,7 @@ class AlgorithmCapabilitiesQuery final : public common::IMediatorQuery
     std::shared_ptr<const ProviderCapabilitySnapshot> m_snapshot;
 };
 
-/// @brief Serves SYSTEM_CAPABILITIES: every registered provider and every catalog algorithm one of them accepts.
+/// @brief Serves SYSTEM_CAPABILITIES: every initialized provider and every catalog algorithm one of them accepts.
 ///
 /// Reads the shared ProviderCapabilitySnapshot; thread-safe.
 class SystemCapabilitiesQuery final : public common::IMediatorQuery

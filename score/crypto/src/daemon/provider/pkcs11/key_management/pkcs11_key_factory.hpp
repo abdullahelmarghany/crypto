@@ -65,8 +65,9 @@ class Pkcs11KeyFactory : public key_management::IKeyFactory
     /// Reports KEY_GENERATE only. The algorithm must map to a secret or AES key, and the token's generation
     /// mechanism must allow CKF_GENERATE for that key length
     /// (see detail::CanGenerateKey).
-    [[nodiscard]] bool IsOperationSupported(common::OperationAction operation,
-                                            const AlgorithmDescriptor& algorithm) const override;
+    [[nodiscard]] Expected<bool, common::DaemonErrorCode> IsOperationSupported(
+        common::OperationAction operation,
+        const AlgorithmDescriptor& algorithm) const override;
 
     /// Import raw key material via C_CreateObject (session object, CKA_TOKEN=false).
     ///

@@ -71,22 +71,31 @@ Pkcs11KeyFactory::Pkcs11KeyFactory(std::weak_ptr<Pkcs11Provider> provider,
 {
 }
 
-bool Pkcs11KeyFactory::IsOperationSupported(common::OperationAction operation,
-                                            const AlgorithmDescriptor& algorithm) const
+Expected<bool, common::DaemonErrorCode> Pkcs11KeyFactory::IsOperationSupported(
+    common::OperationAction operation,
+    const AlgorithmDescriptor& algorithm) const
 {
     if (operation != key_management::operations::KEY_GENERATE)
     {
         return false;
     }
     const auto algo_info = detail::LookupAlgorithm(algorithm);
-    const auto provider = m_provider.lock();
-    if (!algo_info.has_value() || !provider)
+    if (!algo_info.has_value())
     {
         return false;
     }
+    const auto provider = m_provider.lock();
+    if (!provider)
+    {
+        return make_unexpected(common::DaemonErrorCode::kProviderNotAvailable);
+    }
     // The selected token must implement the key generation mechanism for this key length.
     const auto mechanism_info = provider->GetMechanismInfo(algo_info->gen_mechanism);
-    return mechanism_info.has_value() && mechanism_info.value().has_value() &&
+    if (!mechanism_info.has_value())
+    {
+        return make_unexpected(mechanism_info.error());
+    }
+    return mechanism_info.value().has_value() &&
            detail::CanGenerateKey(algo_info.value(), mechanism_info.value().value());
 }
 

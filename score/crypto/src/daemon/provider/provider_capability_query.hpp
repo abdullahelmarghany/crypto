@@ -19,10 +19,14 @@
 #include "score/crypto/src/daemon/control_plane/control_protocol.h"
 #include "score/crypto/src/daemon/provider/i_provider.hpp"
 #include "score/crypto/src/daemon/provider/provider_manager.hpp"
+#include "score/crypto/types/common.hpp"
 
+#include <array>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,6 +45,7 @@ namespace score::crypto::daemon::provider
 ///
 /// In reporting order (HASH, MAC, CIPHER, SIGN, VERIFY, RANDOM, GENERATE_KEY); empty if none.
 /// Requires kCrypto for handler-factory operations and kKeyManagement for key-factory operations.
+/// Returns confirmed support despite other probe errors; errors are returned when no support is confirmed.
 [[nodiscard]] Expected<std::vector<std::string_view>, common::DaemonErrorCode> CollectCapabilities(
     const std::vector<std::shared_ptr<IProvider>>& providers,
     const ::score::crypto::AlgorithmDescriptor& algorithm);
@@ -49,14 +54,14 @@ namespace score::crypto::daemon::provider
 ///
 /// Queries read the stored snapshot rather than the providers, so a client
 /// cannot make the daemon initialize providers or ask the backends (e.g.
-/// PKCS#11 C_GetMechanismInfo) per request after a successful build. A failed
-/// capability lookup is returned without caching and is retried on the next query.
-/// Get() compares the ids of the
-/// initialized providers with the snapshot's, reading their state only, and
-/// takes a new snapshot when they differ: a provider that failed at startup
+/// PKCS#11 C_GetMechanismInfo) per request after a successful build. Successful
+/// and unsupported probes are cached per provider, algorithm and operation.
+/// Only failed probes are retried on the next query. Get() compares the ids of
+/// initialized providers with the snapshot's, reading their state only:
+/// a provider that failed at startup
 /// and was initialized later, e.g. by a context creation retry, is reported
-/// from then on. Each snapshot has its own generation, which SYSTEM_CAPABILITIES
-/// pages carry so that a listing never mixes two snapshots.
+/// from then on. The generation changes when the reported providers or operations
+/// change, so SYSTEM_CAPABILITIES pages never mix different listings.
 class ProviderCapabilitySnapshot
 {
   public:
@@ -74,22 +79,29 @@ class ProviderCapabilitySnapshot
         std::uint16_t generation{0U};
         /// Initialized providers, ordered by id.
         std::vector<Provider> providers;
-        /// Capability operations per kAlgorithmCatalog row, by row index; empty if no provider accepts the row.
+        /// Confirmed operations per kAlgorithmCatalog row, by row index; empty if no support is confirmed.
         std::vector<std::vector<std::string_view>> operations;
+        /// First unresolved probe error per catalog row; not an unsupported result.
+        std::vector<std::optional<common::DaemonErrorCode>> errors;
     };
 
     /// @param provider_manager Registered providers; may be null, in which case the snapshot is empty.
     explicit ProviderCapabilitySnapshot(ProviderManager::Sptr provider_manager);
 
-    /// @brief The current snapshot; a new one if the initialized providers changed since the last. Thread-safe.
-    /// Backend errors are returned without publishing a partial snapshot; the next query retries.
+    /// @brief The confirmed capability snapshot, retrying only unresolved probes. Thread-safe.
+    /// Each published snapshot is immutable; unchanged listings retain their generation.
     [[nodiscard]] Expected<std::shared_ptr<const Data>, common::DaemonErrorCode> Get() const;
 
   private:
+    using ProbeRow =
+        std::array<std::optional<Expected<bool, common::DaemonErrorCode>>, AlgorithmCapabilities::kMaxOperations>;
+
     ProviderManager::Sptr m_provider_manager;
     mutable std::mutex m_mutex;
     mutable std::shared_ptr<const Data> m_data;
     mutable std::vector<common::ProviderId> m_provider_ids;
+    mutable std::map<common::ProviderId, std::vector<ProbeRow>> m_probes;
+    mutable bool m_retry_pending{false};
 };
 
 /// @brief Serves PROVIDER_INFO: the id, wire type and name of one registered provider.
@@ -109,7 +121,7 @@ class ProviderInfoQuery final : public common::IMediatorQuery
     ProviderManager::Sptr m_provider_manager;
 };
 
-/// @brief Serves QUERY_CAPABILITIES: the operations the initialized providers accept for one algorithm.
+/// @brief Serves QUERY_CAPABILITIES: confirmed operations for one algorithm over initialized providers.
 ///
 /// Reads the shared ProviderCapabilitySnapshot; thread-safe.
 class AlgorithmCapabilitiesQuery final : public common::IMediatorQuery
@@ -126,7 +138,7 @@ class AlgorithmCapabilitiesQuery final : public common::IMediatorQuery
     std::shared_ptr<const ProviderCapabilitySnapshot> m_snapshot;
 };
 
-/// @brief Serves SYSTEM_CAPABILITIES: every initialized provider and every catalog algorithm one of them accepts.
+/// @brief Serves SYSTEM_CAPABILITIES: initialized providers and catalog algorithms with confirmed support.
 ///
 /// Reads the shared ProviderCapabilitySnapshot; thread-safe.
 class SystemCapabilitiesQuery final : public common::IMediatorQuery

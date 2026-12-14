@@ -38,6 +38,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -81,11 +82,46 @@ class FakeHandlerFactory final : public provider::handler::ICryptoHandlerFactory
     Expected<bool, common::DaemonErrorCode> IsAlgorithmSupported(const common::HandlerId& handlerId,
                                                                  const AlgorithmDescriptor& algorithm) const override
     {
-        return m_supported.count({std::string{handlerId}, algorithm.id}) != 0U;
+        const auto key = std::make_pair(std::string{handlerId}, algorithm.id);
+        ++m_calls[key];
+        const auto error = m_errors.find(key);
+        if (error != m_errors.end())
+        {
+            return make_unexpected(error->second);
+        }
+        return m_supported.count(key) != 0U;
+    }
+
+    void Fail(std::string context, Algorithm algorithm)
+    {
+        m_errors[{std::move(context), algorithm}] = common::DaemonErrorCode::kInternalError;
+    }
+
+    void Recover(std::string_view context, Algorithm algorithm)
+    {
+        m_errors.erase({std::string{context}, algorithm});
+    }
+
+    std::size_t Calls(std::string_view context, Algorithm algorithm) const
+    {
+        const auto it = m_calls.find({std::string{context}, algorithm});
+        return (it == m_calls.end()) ? 0U : it->second;
+    }
+
+    std::size_t Calls() const
+    {
+        std::size_t total = 0U;
+        for (const auto& entry : m_calls)
+        {
+            total += entry.second;
+        }
+        return total;
     }
 
   private:
     std::set<std::pair<std::string, Algorithm>> m_supported;
+    std::map<std::pair<std::string, Algorithm>, common::DaemonErrorCode> m_errors;
+    mutable std::map<std::pair<std::string, Algorithm>, std::size_t> m_calls;
 };
 
 /// Reports key generation support for a fixed set of algorithms.
@@ -97,11 +133,34 @@ class FakeKeyFactory final : public key_management::IKeyFactory
     Expected<bool, common::DaemonErrorCode> IsOperationSupported(common::OperationAction operation,
                                                                  const AlgorithmDescriptor& algorithm) const override
     {
+        ++m_calls[algorithm.id];
+        if (m_failed.count(algorithm.id) != 0U)
+        {
+            return make_unexpected(common::DaemonErrorCode::kInternalError);
+        }
         return (operation == key_management::operations::KEY_GENERATE) && (m_supported.count(algorithm.id) != 0U);
+    }
+
+    void Fail(Algorithm algorithm)
+    {
+        m_failed.insert(algorithm);
+    }
+
+    void Recover(Algorithm algorithm)
+    {
+        m_failed.erase(algorithm);
+    }
+
+    std::size_t Calls(Algorithm algorithm) const
+    {
+        const auto it = m_calls.find(algorithm);
+        return (it == m_calls.end()) ? 0U : it->second;
     }
 
   private:
     std::set<Algorithm> m_supported;
+    std::set<Algorithm> m_failed;
+    mutable std::map<Algorithm, std::size_t> m_calls;
 };
 
 /// Accepts every context type and algorithm, for the largest possible listing.
@@ -626,6 +685,224 @@ TEST_F(MediatorCapabilitiesTest, QueryCapabilitiesRejectsMissingOrMistypedName)
 // ---------------------------------------------------------------------------
 // SYSTEM_CAPABILITIES
 // ---------------------------------------------------------------------------
+
+TEST_F(MediatorCapabilitiesTest, SelectiveQueriesKeepHealthyProviderSupport)
+{
+    const auto healthy =
+        std::make_shared<FakeHandlerFactory>(std::set<std::pair<std::string, Algorithm>>{{"HASH", Algorithm::kSha256}});
+    const auto failed = std::make_shared<FakeHandlerFactory>(std::set<std::pair<std::string, Algorithm>>{});
+    failed->Fail("HASH", Algorithm::kSha256);
+    Register("FAILED", common::CryptoProviderType::HARDWARE, failed);
+    Register("HEALTHY", common::CryptoProviderType::SOFTWARE, healthy);
+    auto& mediator = MakeMediator();
+
+    const auto response = QueryCapabilities(mediator, "SHA256");
+    ASSERT_EQ(OnlyOperation(response).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(OnlyOperations(OnlyOperation(response)), std::vector<std::string>{"HASH"});
+    EXPECT_EQ(healthy->Calls("HASH", Algorithm::kSha256), 1U);
+}
+
+TEST_F(MediatorCapabilitiesTest, SelectiveQueriesDoNotConfuseUnknownWithUnsupported)
+{
+    const auto factory =
+        std::make_shared<FakeHandlerFactory>(std::set<std::pair<std::string, Algorithm>>{{"HASH", Algorithm::kSha256}});
+    factory->Fail("MAC", Algorithm::kHmacSha256);
+    Register("PROVIDER", common::CryptoProviderType::SOFTWARE, factory);
+    auto& mediator = MakeMediator();
+
+    const auto supported = QueryCapabilities(mediator, "SHA256");
+    ASSERT_EQ(OnlyOperation(supported).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(OnlyOperations(OnlyOperation(supported)), std::vector<std::string>{"HASH"});
+
+    const auto unknown = QueryCapabilities(mediator, "HMAC-SHA256");
+    EXPECT_EQ(OnlyOperation(unknown).result, static_cast<protocol::OperationResult>(CryptoErrorCode::kInternalError));
+    EXPECT_TRUE(OnlyOperation(unknown).parameters.empty());
+
+    for (const auto name : {"SHA384", "NOT-IN-CATALOG"})
+    {
+        const auto unsupported = QueryCapabilities(mediator, name);
+        ASSERT_EQ(OnlyOperation(unsupported).result, protocol::OPERATION_RESULT_SUCCESS);
+        EXPECT_TRUE(OnlyOperations(OnlyOperation(unsupported)).empty());
+    }
+}
+
+TEST_F(MediatorCapabilitiesTest, SelectiveQueriesRetryOnlyFailedProbes)
+{
+    const auto healthy =
+        std::make_shared<FakeHandlerFactory>(std::set<std::pair<std::string, Algorithm>>{{"HASH", Algorithm::kSha256}});
+    const auto failed = std::make_shared<FakeHandlerFactory>(
+        std::set<std::pair<std::string, Algorithm>>{{"MAC", Algorithm::kHmacSha256}});
+    failed->Fail("MAC", Algorithm::kHmacSha256);
+    Register("HEALTHY", common::CryptoProviderType::SOFTWARE, healthy);
+    Register("FAILED", common::CryptoProviderType::HARDWARE, failed);
+    auto& mediator = MakeMediator();
+
+    ASSERT_EQ(OnlyOperation(QueryCapabilities(mediator, "SHA256")).result, protocol::OPERATION_RESULT_SUCCESS);
+    const auto healthy_calls = healthy->Calls();
+    const auto failed_calls = failed->Calls();
+    EXPECT_EQ(failed->Calls("MAC", Algorithm::kHmacSha256), 1U);
+    EXPECT_EQ(failed->Calls("HASH", Algorithm::kSha384), 1U);
+
+    ASSERT_EQ(OnlyOperation(QueryCapabilities(mediator, "SHA256")).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(healthy->Calls(), healthy_calls);
+    EXPECT_EQ(failed->Calls(), failed_calls + 1U);
+    EXPECT_EQ(failed->Calls("HASH", Algorithm::kSha384), 1U);
+
+    failed->Recover("MAC", Algorithm::kHmacSha256);
+    const auto recovered = QueryCapabilities(mediator, "HMAC-SHA256");
+    ASSERT_EQ(OnlyOperation(recovered).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(OnlyOperations(OnlyOperation(recovered)), std::vector<std::string>{"MAC"});
+    EXPECT_EQ(failed->Calls("MAC", Algorithm::kHmacSha256), 3U);
+    const auto recovered_calls = failed->Calls();
+    ASSERT_EQ(OnlyOperation(QueryCapabilities(mediator, "SHA256")).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(healthy->Calls(), healthy_calls);
+    EXPECT_EQ(failed->Calls(), recovered_calls);
+}
+
+TEST_F(MediatorCapabilitiesTest, SelectiveQueriesCacheKeyProbesIndependently)
+{
+    const auto handler = std::make_shared<FakeHandlerFactory>(
+        std::set<std::pair<std::string, Algorithm>>{{"MAC", Algorithm::kHmacSha256}});
+    const auto keys = std::make_shared<FakeKeyFactory>(std::set<Algorithm>{Algorithm::kHmacSha256});
+    keys->Fail(Algorithm::kHmacSha256);
+    Register("PROVIDER", common::CryptoProviderType::SOFTWARE, handler, keys);
+    auto& mediator = MakeMediator();
+
+    const auto partial = QueryCapabilities(mediator, "HMAC-SHA256");
+    ASSERT_EQ(OnlyOperation(partial).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(OnlyOperations(OnlyOperation(partial)), std::vector<std::string>{"MAC"});
+    const auto handler_calls = handler->Calls();
+    EXPECT_EQ(keys->Calls(Algorithm::kHmacSha256), 1U);
+    EXPECT_EQ(keys->Calls(Algorithm::kSha384), 1U);
+
+    keys->Recover(Algorithm::kHmacSha256);
+    const auto recovered = QueryCapabilities(mediator, "HMAC-SHA256");
+    ASSERT_EQ(OnlyOperation(recovered).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(OnlyOperations(OnlyOperation(recovered)), (std::vector<std::string>{"MAC", "GENERATE_KEY"}));
+    EXPECT_EQ(handler->Calls(), handler_calls);
+    EXPECT_EQ(keys->Calls(Algorithm::kHmacSha256), 2U);
+    EXPECT_EQ(keys->Calls(Algorithm::kSha384), 1U);
+}
+
+TEST_F(MediatorCapabilitiesTest, SelectiveSystemListingReturnsConfirmedSupport)
+{
+    const auto factory =
+        std::make_shared<FakeHandlerFactory>(std::set<std::pair<std::string, Algorithm>>{{"HASH", Algorithm::kSha256}});
+    factory->Fail("MAC", Algorithm::kHmacSha256);
+    Register("PROVIDER", common::CryptoProviderType::SOFTWARE, factory);
+    auto& mediator = MakeMediator();
+
+    const auto response = SystemCapabilities(mediator);
+    const auto& op = OnlyOperation(response);
+    ASSERT_EQ(op.result, protocol::OPERATION_RESULT_SUCCESS);
+    ASSERT_EQ(op.parameters.size(), 10U);
+    EXPECT_EQ(std::get<std::uint16_t>(op.parameters[6]), 1U);
+    EXPECT_EQ(ToString(op.parameters[7]), "SHA256");
+    std::size_t index = 8U;
+    EXPECT_EQ(ReadOperations(op, index), std::vector<std::string>{"HASH"});
+    EXPECT_EQ(index, op.parameters.size());
+}
+
+TEST_F(MediatorCapabilitiesTest, SelectiveSystemListingDoesNotReportUnknownAsEmpty)
+{
+    const auto factory = std::make_shared<FakeHandlerFactory>(std::set<std::pair<std::string, Algorithm>>{});
+    factory->Fail("HASH", Algorithm::kSha256);
+    Register("PROVIDER", common::CryptoProviderType::SOFTWARE, factory);
+    auto& mediator = MakeMediator();
+
+    const auto response = SystemCapabilities(mediator);
+    EXPECT_EQ(OnlyOperation(response).result, static_cast<protocol::OperationResult>(CryptoErrorCode::kInternalError));
+    EXPECT_TRUE(OnlyOperation(response).parameters.empty());
+    factory->Recover("HASH", Algorithm::kSha256);
+    const auto recovered = SystemCapabilities(mediator);
+    ASSERT_EQ(OnlyOperation(recovered).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(std::get<std::uint16_t>(OnlyOperation(recovered).parameters[6]), 0U);
+}
+
+TEST_F(MediatorCapabilitiesTest, SelectiveSystemPagesKeepGenerationWhenUnionIsUnchanged)
+{
+    const auto failed = std::make_shared<FakeHandlerFactory>(
+        std::set<std::pair<std::string, Algorithm>>{{"MAC", Algorithm::kHmacSha256}});
+    failed->Fail("MAC", Algorithm::kHmacSha256);
+    Register("FAILED", common::CryptoProviderType::HARDWARE, failed);
+    for (std::size_t p = 1U; p < ::score::crypto::SystemCapabilities::kMaxProviders; ++p)
+    {
+        Register(
+            "P" + std::to_string(p), common::CryptoProviderType::SOFTWARE, std::make_shared<AcceptAllHandlerFactory>());
+    }
+    auto& mediator = MakeMediator();
+
+    const auto first = SystemCapabilities(mediator);
+    ASSERT_EQ(OnlyOperation(first).result, protocol::OPERATION_RESULT_SUCCESS);
+    const auto next = std::get<std::uint16_t>(OnlyOperation(first).parameters[0]);
+    const auto generation = std::get<std::uint16_t>(OnlyOperation(first).parameters[1]);
+    ASSERT_NE(next, operations::kSystemCapabilitiesDone);
+    const auto second = SystemCapabilities(mediator, next, generation);
+    ASSERT_EQ(OnlyOperation(second).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(std::get<std::uint16_t>(OnlyOperation(second).parameters[1]), generation);
+    EXPECT_EQ(failed->Calls("MAC", Algorithm::kHmacSha256), 2U);
+
+    failed->Recover("MAC", Algorithm::kHmacSha256);
+    const auto recovered = SystemCapabilities(mediator, next, generation);
+    ASSERT_EQ(OnlyOperation(recovered).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(std::get<std::uint16_t>(OnlyOperation(recovered).parameters[1]), generation);
+    EXPECT_EQ(failed->Calls("MAC", Algorithm::kHmacSha256), 3U);
+}
+
+TEST_F(MediatorCapabilitiesTest, SelectiveSystemPagesRejectGenerationWhenRetryAddsSupport)
+{
+    const auto failed = std::make_shared<FakeHandlerFactory>(
+        std::set<std::pair<std::string, Algorithm>>{{"MAC", Algorithm::kHmacSha256}});
+    failed->Fail("MAC", Algorithm::kHmacSha256);
+    Register("FAILED", common::CryptoProviderType::HARDWARE, failed);
+    std::set<std::pair<std::string, Algorithm>> hashes;
+    for (const auto& row : ::score::crypto::kAlgorithmCatalog)
+    {
+        hashes.emplace("HASH", row.id);
+    }
+    for (std::size_t p = 1U; p < ::score::crypto::SystemCapabilities::kMaxProviders; ++p)
+    {
+        Register("P" + std::to_string(p),
+                 common::CryptoProviderType::SOFTWARE,
+                 std::make_shared<FakeHandlerFactory>(hashes));
+    }
+    auto& mediator = MakeMediator();
+
+    const auto first = SystemCapabilities(mediator);
+    ASSERT_EQ(OnlyOperation(first).result, protocol::OPERATION_RESULT_SUCCESS);
+    const auto next = std::get<std::uint16_t>(OnlyOperation(first).parameters[0]);
+    const auto generation = std::get<std::uint16_t>(OnlyOperation(first).parameters[1]);
+    ASSERT_NE(next, operations::kSystemCapabilitiesDone);
+
+    failed->Recover("MAC", Algorithm::kHmacSha256);
+    const auto replaced = SystemCapabilities(mediator, next, generation);
+    EXPECT_EQ(OnlyOperation(replaced).result,
+              static_cast<protocol::OperationResult>(CryptoErrorCode::kInvalidOperation));
+    const auto restarted = SystemCapabilities(mediator);
+    ASSERT_EQ(OnlyOperation(restarted).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_NE(std::get<std::uint16_t>(OnlyOperation(restarted).parameters[1]), generation);
+}
+
+TEST_F(MediatorCapabilitiesTest, SelectiveQueriesRetainCacheWhenProviderInitializes)
+{
+    const auto healthy = std::make_shared<AcceptAllHandlerFactory>();
+    Register("HEALTHY", common::CryptoProviderType::SOFTWARE, healthy);
+    const auto late = std::make_shared<StubProvider>(
+        "LATE",
+        m_next_id,
+        std::make_shared<FakeHandlerFactory>(std::set<std::pair<std::string, Algorithm>>{{"HASH", Algorithm::kSha256}}),
+        nullptr,
+        true);
+    ASSERT_TRUE(m_manager->RegisterProvider("LATE", late, common::CryptoProviderType::HARDWARE));
+    auto& mediator = MakeMediator();
+    ASSERT_EQ(OnlyOperation(QueryCapabilities(mediator, "SHA256")).result, protocol::OPERATION_RESULT_SUCCESS);
+    const auto calls = healthy->Calls();
+
+    late->SetFailInit(false);
+    ASSERT_NE(m_manager->GetProvider("LATE"), nullptr);
+    ASSERT_EQ(OnlyOperation(QueryCapabilities(mediator, "SHA256")).result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_EQ(healthy->Calls(), calls);
+}
 
 TEST_F(MediatorCapabilitiesTest, SystemCapabilitiesListsProvidersByIdThenSupportedCatalogRows)
 {

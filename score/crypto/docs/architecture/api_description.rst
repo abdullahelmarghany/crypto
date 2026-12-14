@@ -221,18 +221,24 @@ when the daemon creates the mediator. Provider info reads the manager's
 registration metadata. The two capability queries share one
 ``ProviderCapabilitySnapshot``: the initialized providers and, per catalog
 row, the operations they accept. The snapshot is taken on the first capability query,
-after the daemon has initialized its providers at startup. Each later query
-only compares the set of initialized providers with the snapshot's, a
-read-only check that never initializes a provider; the snapshot is rebuilt
-when the set has changed, for example after a hardware provider that failed
-at startup came up on a later context creation. Otherwise queries are
-answered from the snapshot, so a client cannot make the daemon retry a
-failed provider or query a token's mechanisms per request after a successful build.
-Unsupported mechanisms are reported as unsupported, but a backend error
-such as PKCS#11 ``CKR_DEVICE_ERROR`` is logged and returned to the caller.
-The failed build is not published or cached; a subsequent query retries it,
-even if the initialized-provider set did not change. The mediator
-only dispatches the operation codes.
+after the daemon has initialized its providers at startup. Successful and
+confirmed-unsupported probes are cached per provider, catalog algorithm and
+operation. A backend error such as PKCS#11 ``CKR_DEVICE_ERROR`` is logged;
+only failed probes are retried on subsequent queries. Healthy-provider
+results remain cached, including when another provider initializes later.
+Checking the initialized-provider set never initializes a provider.
+
+Capability replies report the union of confirmed support, so a failed probe
+does not discard operations confirmed by other probes. During backend
+failures, the reported operations and system listing may be a subset; omission
+from that listing is not proof of non-support. An algorithm query with no
+confirmed operation returns a backend error if any probe for that algorithm
+is unresolved, rather than claiming it is unsupported. An unknown catalog
+name still returns no operations. A system query with unresolved probes and
+no confirmed operations also returns an error rather than an empty listing.
+Once every probe succeeds, queries use the cache without querying token
+mechanisms again. No public API or wire parameters change.
+The mediator only dispatches the operation codes.
 
 A single IPC reply is limited to about 2 KiB, which the full system listing
 can exceed. ``SYSTEM_CAPABILITIES`` is therefore paged: the request carries a
@@ -241,8 +247,9 @@ response budget (``kMaxResponsePayloadBytes``) and returns the cursor of the
 next page and the generation of the snapshot it was cut from, and
 ``QueryCapabilities()`` requests pages until the daemon reports the last one.
 The caller still receives one ``SystemCapabilities`` value. A later page is
-only served from the snapshot of the first one; if the snapshot was rebuilt
-in between, the daemon refuses the page with ``kInvalidOperation`` and
+only served from a snapshot with the same reported providers and operations
+as the first one. Failed retries retain the generation; if a retry adds
+support or the provider set changes in between, the daemon refuses the page with ``kInvalidOperation`` and
 ``QueryCapabilities()`` starts the listing again, at most three times, so the
 pages are always consistent with each other.
 

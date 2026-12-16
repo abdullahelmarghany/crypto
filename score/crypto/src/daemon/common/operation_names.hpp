@@ -40,6 +40,8 @@
 #include "score/crypto/src/daemon/common/types.hpp"
 
 // Operation constants — these headers only depend on types.hpp (no circular risk).
+#include "score/crypto/src/daemon/cert_management/interfaces/cert_management_operations.hpp"
+#include "score/crypto/src/daemon/cert_management/interfaces/cert_verification_operations.hpp"
 #include "score/crypto/src/daemon/key_management/interfaces/key_management_operations.hpp"
 #include "score/crypto/src/daemon/provider/handler/operations/cipher_handler_operations.hpp"
 #include "score/crypto/src/daemon/provider/handler/operations/hash_handler_operations.hpp"
@@ -83,6 +85,8 @@ constexpr std::string_view ActorName(OperationActor actor) noexcept
             return "RANDOM_HANDLER";
         case actors::OP_ACTOR_CERT_MANAGEMENT:
             return "CERT_MGMT";
+        case actors::OP_ACTOR_CERT_VERIFICATION:
+            return "CERT_VERIFY";
         default:
             return "<unknown_actor>";
     }
@@ -114,6 +118,7 @@ constexpr std::string_view ActionName(OperationActor actor, OperationAction acti
     namespace verify_ops = provider::handler::verify_handler_operations;
     namespace random_ops = provider::handler::random_handler_operations;
     namespace km_ops = key_management::operations;
+    namespace cert_ops = cert_management::operations;
 
     switch (actor)
     {
@@ -299,6 +304,98 @@ constexpr std::string_view ActionName(OperationActor actor, OperationAction acti
                     return "KEY_RELEASE";
                 default:
                     return "<unknown_key_mgmt_op>";
+            }
+
+        case actors::OP_ACTOR_CERT_MANAGEMENT:
+            switch (action)
+            {
+                case cert_ops::CERT_PARSE:
+                    return "CERT_PARSE";
+                case cert_ops::CERT_PARSE_CHAIN:
+                    return "CERT_PARSE_CHAIN";
+                case cert_ops::CERT_SAVE:
+                    return "CERT_SAVE";
+                case cert_ops::CERT_LOAD:
+                    return "CERT_LOAD";
+                case cert_ops::CERT_EXPORT:
+                    return "CERT_EXPORT";
+                case cert_ops::CERT_GET_EXPORT_SIZE:
+                    return "CERT_GET_EXPORT_SIZE";
+                case cert_ops::CERT_CONVERT:
+                    return "CERT_CONVERT";
+                case cert_ops::CERT_GET_CONVERT_SIZE:
+                    return "CERT_GET_CONVERT_SIZE";
+                case cert_ops::CERT_CLEAR:
+                    return "CERT_CLEAR";
+                case cert_ops::CERT_LOAD_PUBLIC_KEY:
+                    return "CERT_LOAD_PUBLIC_KEY";
+                case cert_ops::CRL_IMPORT:
+                    return "CRL_IMPORT";
+                case cert_ops::CRL_DELETE:
+                    return "CRL_DELETE";
+                case cert_ops::CRL_IMPORT_TO_SLOT:
+                    return "CRL_IMPORT_TO_SLOT";
+                case cert_ops::OCSP_REQUEST:
+                    return "OCSP_REQUEST";
+                case cert_ops::TRUST_STORE_ADD_CERT:
+                    return "TRUST_STORE_ADD_CERT";
+                case cert_ops::TRUST_STORE_REMOVE_CERT:
+                    return "TRUST_STORE_REMOVE_CERT";
+                case cert_ops::TRUST_STORE_ENABLE_CERT:
+                    return "TRUST_STORE_ENABLE_CERT";
+                case cert_ops::TRUST_STORE_DISABLE_CERT:
+                    return "TRUST_STORE_DISABLE_CERT";
+                case cert_ops::TRUST_STORE_ACK_UPDATE:
+                    return "TRUST_STORE_ACK_UPDATE";
+                case cert_ops::TRUST_STORE_REMOVE_CERT_BY_ID:
+                    return "TRUST_STORE_REMOVE_CERT_BY_ID";
+                case cert_ops::TRUST_STORE_IMPORT_CRL_FOR_MEMBER:
+                    return "TRUST_STORE_IMPORT_CRL_FOR_MEMBER";
+                case cert_ops::TRUST_STORE_DELETE_CRL_FOR_MEMBER:
+                    return "TRUST_STORE_DELETE_CRL_FOR_MEMBER";
+                case cert_ops::CERT_RELEASE:
+                    return "CERT_RELEASE";
+                default:
+                    return "<unknown_cert_mgmt_op>";
+            }
+
+        case actors::OP_ACTOR_CERT_VERIFICATION:
+            switch (action)
+            {
+                case cert_ops::CERT_VERIFY_SET_LEAF:
+                    return "CERT_VERIFY_SET_LEAF";
+                case cert_ops::CERT_VERIFY_SET_CHAIN:
+                    return "CERT_VERIFY_SET_CHAIN";
+                case cert_ops::CERT_VERIFY_SET_TRUST_STORE:
+                    return "CERT_VERIFY_SET_TRUST_STORE";
+                case cert_ops::CERT_VERIFY_SET_TRUSTED:
+                    return "CERT_VERIFY_SET_TRUSTED";
+                case cert_ops::CERT_VERIFY_SET_POLICY:
+                    return "CERT_VERIFY_SET_POLICY";
+                case cert_ops::CERT_VERIFY_SET_UNTRUSTED:
+                    return "CERT_VERIFY_SET_UNTRUSTED";
+                case cert_ops::CERT_VERIFY_SET_VERIFICATION_TIME:
+                    return "CERT_VERIFY_SET_VERIFICATION_TIME";
+                case cert_ops::CERT_VERIFY_SET_REVOCATION_POLICY:
+                    return "CERT_VERIFY_SET_REVOCATION_POLICY";
+                case cert_ops::CERT_VERIFY_SET_EVIDENCE_MODE:
+                    return "CERT_VERIFY_SET_EVIDENCE_MODE";
+                case cert_ops::CERT_VERIFY_SET_REVOCATION_COVERAGE_POLICY:
+                    return "CERT_VERIFY_SET_REVOCATION_COVERAGE_POLICY";
+                case cert_ops::CERT_VERIFY:
+                    return "CERT_VERIFY";
+                case cert_ops::CERT_GET_VERIFIED_CHAIN_EXPORT_SIZE:
+                    return "CERT_GET_VERIFIED_CHAIN_EXPORT_SIZE";
+                case cert_ops::CERT_EXPORT_VERIFIED_CHAIN:
+                    return "CERT_EXPORT_VERIFIED_CHAIN";
+                case cert_ops::CERT_GET_VERIFIED_CERT_EXPORT_SIZE:
+                    return "CERT_GET_VERIFIED_CERT_EXPORT_SIZE";
+                case cert_ops::CERT_EXPORT_VERIFIED_CERT:
+                    return "CERT_EXPORT_VERIFIED_CERT";
+                case cert_ops::CERT_GET_SELECTED_CRL_METADATA:
+                    return "CERT_GET_SELECTED_CRL_METADATA";
+                default:
+                    return "<unknown_cert_verify_op>";
             }
 
         default:

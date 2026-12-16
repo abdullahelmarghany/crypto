@@ -77,6 +77,7 @@ cc_library(
     srcs = [
         "src/cert_management_context_impl.cpp",
         "src/cert_resource_id_checks.hpp",
+        "src/cert_verification_context_impl.cpp",
         "src/cipher_context_impl.cpp",
         "src/hash_context_impl.cpp",
         "src/key_management_context_impl.cpp",
@@ -88,6 +89,7 @@ cc_library(
     ],
     hdrs = [
         "src/cert_management_context_impl.hpp",
+        "src/cert_verification_context_impl.hpp",
         "src/cipher_context_impl.hpp",
         "src/hash_context_impl.hpp",
         "src/key_management_context_impl.hpp",
@@ -110,6 +112,7 @@ cc_library(
         "//score/crypto/src/daemon/key_management:key_management_operations",
         "//score/crypto/src/daemon/common",
         "//score/crypto/src/daemon/cert_management:cert_management_operations",
+        "//score/crypto/src/daemon/cert_management:crl_metadata_wire_layout",
         "//score/crypto/src/daemon/mediator:mediator_operations",
         "@score_baselibs//score/mw/log",
         "@score_baselibs//score/result",
@@ -124,6 +127,17 @@ cc_test(
         "//score/crypto/src/api/control_plane",
         "//score/crypto/src/daemon/common",
         "//score/crypto/src/daemon/provider/handler:cipher_handler_operations",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "cert_verification_context_impl_test",
+    srcs = ["src/cert_verification_context_impl_test.cpp"],
+    deps = [
+        ":crypto_contexts_impl",
+        "//score/crypto/src/api/control_plane",
+        "//score/crypto/src/daemon/common",
         "@googletest//:gtest_main",
     ],
 )

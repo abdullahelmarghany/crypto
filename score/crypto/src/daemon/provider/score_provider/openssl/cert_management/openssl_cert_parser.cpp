@@ -375,7 +375,8 @@ score::crypto::Expected<score::crypto::CrlMetadata, common::DaemonErrorCode> Ope
         return score::crypto::make_unexpected(Error::kInvalidArgument);
 
     // 1. Parse the CRL. RFC 5280 requires nextUpdate in conforming CRLs, and the metadata reports a missing
-    //    nextUpdate as 0, so a CRL without it is rejected here rather than stored.
+    //    nextUpdate as 0, so a CRL without it is rejected here rather than stored. A crlNumber that is present but
+    //    malformed is rejected as well, since CRL selection cannot order such a CRL; an absent crlNumber is accepted.
     X509CrlPtr x509_crl = openssl_detail::ParseX509Crl(crl_data, crl_size, crl_format);
     if (!x509_crl)
     {
@@ -384,6 +385,16 @@ score::crypto::Expected<score::crypto::CrlMetadata, common::DaemonErrorCode> Ope
     }
     if (X509_CRL_get0_nextUpdate(x509_crl.get()) == nullptr)
         return score::crypto::make_unexpected(Error::kCertificateParsingFailed);
+    openssl_detail::UniqueAsn1Integer crl_number;
+    if (!openssl_detail::ReadEncodedCrlNumber(x509_crl.get(), crl_number))
+    {
+        ERR_clear_error();
+        return score::crypto::make_unexpected(Error::kCertificateParsingFailed);
+    }
+    // A delta CRL lists only the changes since its base CRL and is not used as revocation evidence, so it is not
+    // stored.
+    if (openssl_detail::IsDeltaCrl(x509_crl.get()))
+        return score::crypto::make_unexpected(Error::kUnsupportedOperation);
 
     // 2. Parse the issuer certificate.
     X509Ptr issuer_x509 = ParseX509(issuer_cert_data, issuer_cert_size, issuer_cert_format);

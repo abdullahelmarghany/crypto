@@ -60,9 +60,11 @@ enum class CertVerifyResult : uint8_t
     kNotYetValid,
     /// @brief Available revocation evidence identifies the certificate as revoked.
     kRevoked,
-    /// @brief Under kFailClosed, fresh revocation evidence was unavailable for a certificate that needed checking.
+    /// @brief The revocation status of a certificate that needed checking could not be established.
     ///
-    /// This includes a missing applicable CRL or OCSP response for a required issuer.
+    /// Under kFailClosed, fresh revocation evidence was unavailable, including a missing applicable CRL or OCSP
+    /// response for a required issuer. Under either coverage policy, the only evidence listing the certificate as
+    /// revoked was not fresh at the verification time.
     kRevocationStatusUnavailable,
     /// @brief A candidate path was built, but none of its certificates matched a configured trust anchor.
     kNoRootFound,
@@ -71,7 +73,14 @@ enum class CertVerifyResult : uint8_t
     /// @brief A certificate signature in the chain failed verification.
     kSignatureInvalid,
     /// @brief The certificate is not valid for the requested purpose.
-    kInvalidPurpose
+    kInvalidPurpose,
+    /// @brief A certificate in the path violates a path constraint.
+    ///
+    /// An issuer is not a CA or may not sign certificates, a path length or name constraint is exceeded, or a
+    /// required certificate policy is not met.
+    kConstraintViolation,
+    /// @brief A key or signature digest in the path is weaker than the verifier's security level allows.
+    kWeakAlgorithm
 };
 
 /// @brief Selects where a verified certificate chain is allowed to terminate.
@@ -144,18 +153,8 @@ struct CrlMetadata
         issuer_fingerprint{};  ///< SHA-256 fingerprint of the certificate that issued the CRL.
     int64_t this_update{0};    ///< CRL thisUpdate time in seconds since Unix epoch.
     int64_t next_update{0};    ///< Advertised refresh time in seconds since Unix epoch.
-    uint64_t crl_number{0U};   ///< CRL number, or zero if the CRL has no number.
-};
-
-struct CrlMetadataWireLayout final
-{
-    static constexpr std::size_t kFingerprintSize = kSha256FingerprintSize;
-    static constexpr std::size_t kCrlFingerprintOffset = 0U;
-    static constexpr std::size_t kIssuerFingerprintOffset = kCrlFingerprintOffset + kFingerprintSize;
-    static constexpr std::size_t kThisUpdateOffset = kIssuerFingerprintOffset + kFingerprintSize;
-    static constexpr std::size_t kNextUpdateOffset = kThisUpdateOffset + sizeof(std::int64_t);
-    static constexpr std::size_t kCrlNumberOffset = kNextUpdateOffset + sizeof(std::int64_t);
-    static constexpr std::size_t kEntrySize = kCrlNumberOffset + sizeof(std::uint64_t);
+    /// CRL number, or zero if the CRL has no number or its number is negative or does not fit in 64 bits.
+    uint64_t crl_number{0U};
 };
 
 /// @brief Snapshot of a certificate slot's state and persistent CRL presence.

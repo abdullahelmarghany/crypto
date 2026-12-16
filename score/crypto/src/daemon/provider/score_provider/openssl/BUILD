@@ -57,7 +57,10 @@ cc_library(
 
 cc_library(
     name = "openssl_cert_management_headers",
-    hdrs = ["cert_management/openssl_cert_parser.hpp"],
+    hdrs = [
+        "cert_management/openssl_cert_parser.hpp",
+        "cert_management/openssl_cert_path_validator.hpp",
+    ],
     target_compatible_with = select({
         "//score/crypto/src/backend:openssl_backend_active": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -121,6 +124,130 @@ cc_test(
         "//score/crypto/src/daemon/cert_management:cert_management_headers",
         "@googletest//:gtest_main",
         "@score_openssl//:openssl",
+    ],
+)
+
+# OpenSSL path-validation helpers: store and context helpers, CRL selection, the revocation coverage callback,
+# and the verification error mapping.
+cc_library(
+    name = "openssl_cert_path_validator_detail",
+    srcs = [
+        "cert_management/detail/openssl_crl_selection.cpp",
+        "cert_management/detail/openssl_revocation_coverage.cpp",
+        "cert_management/detail/openssl_verify_result_mapping.cpp",
+        "cert_management/detail/openssl_x509_utils.cpp",
+    ],
+    hdrs = [
+        "cert_management/detail/openssl_crl_selection.hpp",
+        "cert_management/detail/openssl_revocation_coverage.hpp",
+        "cert_management/detail/openssl_verify_result_mapping.hpp",
+        "cert_management/detail/openssl_x509_utils.hpp",
+    ],
+    implementation_deps = [
+        "@score_baselibs//score/mw/log",
+    ],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:openssl_backend_active": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//score/crypto/src/daemon/provider:__subpackages__"],
+    deps = [
+        ":openssl_cert_utils",
+        "//score/crypto/types:certificate_types",
+        "//score/crypto/src/daemon/cert_management:cert_management_headers",
+        "//score/crypto/src/daemon/common",
+        "@score_openssl//:openssl",
+    ],
+)
+
+# OpenSSL ICertPathValidator. Depends on the detail helpers above and on the openssl certificate primitives.
+cc_library(
+    name = "openssl_cert_path_validator_library",
+    srcs = ["cert_management/openssl_cert_path_validator.cpp"],
+    implementation_deps = [
+        ":openssl_cert_path_validator_detail",
+        "@score_baselibs//score/mw/log",
+        "@score_openssl//:openssl",
+    ],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:openssl_backend_active": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//:__subpackages__"],
+    deps = [
+        ":openssl_cert_management_headers",
+        "//score/crypto/types:certificate_types",
+        "//score/crypto/src/daemon/cert_management:cert_management_headers",
+        "//score/crypto/src/daemon/common",
+    ],
+)
+
+cc_test(
+    name = "openssl_cert_path_validator_test",
+    srcs = ["cert_management/openssl_cert_path_validator_test.cpp"],
+    data = [
+        "//score/tests/test_vectors/certificate:basic",
+    ],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:openssl_backend_active": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":openssl_cert_management_headers",
+        ":openssl_cert_parser_library",
+        ":openssl_cert_path_validator_library",
+        "//score/crypto/types:certificate_types",
+        "//score/crypto/src/daemon/cert_management:cert_management_headers",
+        "//score/crypto/src/daemon/common",
+        "@score_openssl//:openssl",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "openssl_verify_result_mapping_test",
+    srcs = ["cert_management/detail/openssl_verify_result_mapping_test.cpp"],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:openssl_backend_active": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":openssl_cert_path_validator_detail",
+        "//score/crypto/types:certificate_types",
+        "//score/crypto/src/daemon/common",
+        "@score_openssl//:openssl",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "openssl_revocation_coverage_test",
+    srcs = ["cert_management/detail/openssl_revocation_coverage_test.cpp"],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:openssl_backend_active": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":openssl_cert_path_validator_detail",
+        "@score_openssl//:openssl",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "openssl_crl_selection_test",
+    srcs = ["cert_management/detail/openssl_crl_selection_test.cpp"],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:openssl_backend_active": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":openssl_cert_management_headers",
+        ":openssl_cert_parser_library",
+        ":openssl_cert_path_validator_detail",
+        "//score/crypto/src/daemon/cert_management:cert_management_headers",
+        "@score_openssl//:openssl",
+        "@googletest//:gtest_main",
     ],
 )
 
@@ -217,6 +344,7 @@ cc_library(
     visibility = ["//:__subpackages__"],
     deps = [
         ":openssl_cert_parser_library",
+        ":openssl_cert_path_validator_library",
         ":openssl_detail_headers",
         ":openssl_key_family_headers",
         ":openssl_key_management_headers",

@@ -17,6 +17,7 @@
 #include "score/crypto/types/certificate.hpp"
 #include "score/crypto/types/common.hpp"
 
+#include <openssl/asn1.h>
 #include <openssl/x509.h>
 
 #include <array>
@@ -44,6 +45,15 @@ struct X509CrlDeleter
     }
 };
 using UniqueX509Crl = std::unique_ptr<X509_CRL, X509CrlDeleter>;
+
+struct Asn1IntegerDeleter
+{
+    void operator()(ASN1_INTEGER* p) const noexcept
+    {
+        ASN1_INTEGER_free(p);
+    }
+};
+using UniqueAsn1Integer = std::unique_ptr<ASN1_INTEGER, Asn1IntegerDeleter>;
 
 using Sha256Digest = std::array<std::uint8_t, score::crypto::kSha256FingerprintSize>;
 
@@ -88,9 +98,31 @@ bool Asn1TimeToEpoch(const ASN1_TIME* value, std::int64_t& result);
 
 /// @brief Reads the CRL number extension.
 ///
+/// The value is for inspection. It cannot tell a missing number from one that does not fit, so it does not order
+/// CRLs; CRL selection compares the encoded numbers.
+///
 /// @param crl CRL to inspect; must not be null.
 /// @return The CRL number, or 0 if the extension is absent, negative, or does not fit in 64 bits.
 std::uint64_t ReadCrlNumber(const X509_CRL* crl);
+
+/// @brief Reads the encoded CRL number extension.
+///
+/// The crlNumber extension is optional; a CRL without it is unnumbered. A crlNumber that is present but cannot be
+/// decoded as an INTEGER, or that occurs more than once, makes the CRL malformed.
+///
+/// @param crl CRL to inspect; must not be null.
+/// @param number Receives the CRL number, or null when the CRL has no crlNumber extension.
+/// @return False if the CRL is malformed in this way; true otherwise, including when the extension is absent.
+bool ReadEncodedCrlNumber(const X509_CRL* crl, UniqueAsn1Integer& number);
+
+/// @brief Tells whether a CRL is a delta CRL.
+///
+/// A delta CRL carries the deltaCRLIndicator extension and lists only the changes since its base CRL, so it is no
+/// complete revocation list for its issuer.
+///
+/// @param crl CRL to inspect; must not be null.
+/// @return True if the CRL carries the deltaCRLIndicator extension.
+bool IsDeltaCrl(const X509_CRL* crl);
 
 /// @brief Reads the intrinsic metadata of a CRL.
 ///

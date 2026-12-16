@@ -19,6 +19,8 @@
 
 #include "score/crypto/src/daemon/common/operation_names.hpp"
 
+#include "score/crypto/src/daemon/cert_management/interfaces/cert_management_operations.hpp"
+#include "score/crypto/src/daemon/cert_management/interfaces/cert_verification_operations.hpp"
 #include "score/crypto/src/daemon/common/actors.hpp"
 #include "score/crypto/src/daemon/provider/handler/operations/cipher_handler_operations.hpp"
 #include "score/crypto/src/daemon/provider/handler/operations/random_handler_operations.hpp"
@@ -36,6 +38,7 @@ namespace cipher_ops = score::crypto::daemon::provider::handler::cipher_handler_
 namespace sign_ops = score::crypto::daemon::provider::handler::sign_handler_operations;
 namespace verify_ops = score::crypto::daemon::provider::handler::verify_handler_operations;
 namespace random_ops = score::crypto::daemon::provider::handler::random_handler_operations;
+namespace cert_ops = score::crypto::daemon::cert_management::operations;
 
 /// Every actor the daemon registers resolves to a name.
 TEST(OperationNamesTest, EveryRegisteredActorIsNamed)
@@ -50,7 +53,8 @@ TEST(OperationNamesTest, EveryRegisteredActorIsNamed)
                              actors::OP_ACTOR_SIGN_HANDLER,
                              actors::OP_ACTOR_VERIFY_HANDLER,
                              actors::OP_ACTOR_RANDOM_HANDLER,
-                             actors::OP_ACTOR_CERT_MANAGEMENT})
+                             actors::OP_ACTOR_CERT_MANAGEMENT,
+                             actors::OP_ACTOR_CERT_VERIFICATION})
     {
         EXPECT_NE(common::ActorName(actor), "<unknown_actor>")
             << "actor " << static_cast<std::uint32_t>(actor) << " has no name";
@@ -108,6 +112,62 @@ TEST(OperationNamesTest, EveryActionOfTheNewActorsIsNamed)
     }
 }
 
+/// Every certificate-management, trust-store and certificate-verification action resolves within its actor.
+TEST(OperationNamesTest, EveryCertificateActionIsNamed)
+{
+    const auto named = [](common::OperationActor actor, common::OperationAction action) {
+        const auto name = common::ActionName(actor, action);
+        return (name.find("<unknown") == std::string_view::npos);
+    };
+
+    for (const auto action : {cert_ops::CERT_PARSE,
+                              cert_ops::CERT_PARSE_CHAIN,
+                              cert_ops::CERT_SAVE,
+                              cert_ops::CERT_LOAD,
+                              cert_ops::CERT_EXPORT,
+                              cert_ops::CERT_GET_EXPORT_SIZE,
+                              cert_ops::CERT_CONVERT,
+                              cert_ops::CERT_GET_CONVERT_SIZE,
+                              cert_ops::CERT_CLEAR,
+                              cert_ops::CERT_LOAD_PUBLIC_KEY,
+                              cert_ops::CRL_IMPORT,
+                              cert_ops::CRL_DELETE,
+                              cert_ops::CRL_IMPORT_TO_SLOT,
+                              cert_ops::OCSP_REQUEST,
+                              cert_ops::TRUST_STORE_ADD_CERT,
+                              cert_ops::TRUST_STORE_REMOVE_CERT,
+                              cert_ops::TRUST_STORE_ENABLE_CERT,
+                              cert_ops::TRUST_STORE_DISABLE_CERT,
+                              cert_ops::TRUST_STORE_ACK_UPDATE,
+                              cert_ops::TRUST_STORE_REMOVE_CERT_BY_ID,
+                              cert_ops::TRUST_STORE_IMPORT_CRL_FOR_MEMBER,
+                              cert_ops::TRUST_STORE_DELETE_CRL_FOR_MEMBER,
+                              cert_ops::CERT_RELEASE})
+    {
+        EXPECT_TRUE(named(actors::OP_ACTOR_CERT_MANAGEMENT, action)) << "cert management action " << action;
+    }
+
+    for (const auto action : {cert_ops::CERT_VERIFY_SET_LEAF,
+                              cert_ops::CERT_VERIFY_SET_CHAIN,
+                              cert_ops::CERT_VERIFY_SET_TRUST_STORE,
+                              cert_ops::CERT_VERIFY_SET_TRUSTED,
+                              cert_ops::CERT_VERIFY_SET_POLICY,
+                              cert_ops::CERT_VERIFY_SET_UNTRUSTED,
+                              cert_ops::CERT_VERIFY_SET_VERIFICATION_TIME,
+                              cert_ops::CERT_VERIFY_SET_REVOCATION_POLICY,
+                              cert_ops::CERT_VERIFY_SET_EVIDENCE_MODE,
+                              cert_ops::CERT_VERIFY_SET_REVOCATION_COVERAGE_POLICY,
+                              cert_ops::CERT_VERIFY,
+                              cert_ops::CERT_GET_VERIFIED_CHAIN_EXPORT_SIZE,
+                              cert_ops::CERT_EXPORT_VERIFIED_CHAIN,
+                              cert_ops::CERT_GET_VERIFIED_CERT_EXPORT_SIZE,
+                              cert_ops::CERT_EXPORT_VERIFIED_CERT,
+                              cert_ops::CERT_GET_SELECTED_CRL_METADATA})
+    {
+        EXPECT_TRUE(named(actors::OP_ACTOR_CERT_VERIFICATION, action)) << "cert verification action " << action;
+    }
+}
+
 /// The same action integer means different things under different actors.
 TEST(OperationNamesTest, ActionNamesAreScopedToTheirActor)
 {
@@ -121,6 +181,8 @@ TEST(OperationNamesTest, UnknownActionNamesItsActor)
 {
     EXPECT_EQ(common::ActionName(actors::OP_ACTOR_RANDOM_HANDLER, 99U), "<unknown_random_op>");
     EXPECT_EQ(common::ActionName(actors::OP_ACTOR_SIGN_HANDLER, 99U), "<unknown_sign_op>");
+    EXPECT_EQ(common::ActionName(actors::OP_ACTOR_CERT_MANAGEMENT, 0xFFU), "<unknown_cert_mgmt_op>");
+    EXPECT_EQ(common::ActionName(actors::OP_ACTOR_CERT_VERIFICATION, 0xFFU), "<unknown_cert_verify_op>");
 }
 
 }  // namespace

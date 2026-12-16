@@ -142,15 +142,125 @@ Functional requirements
    SHA-256 fingerprint the caller presents. For any other certificate it shall
    refuse the request and leave the caller's buffer unchanged.
 
+.. comp_req:: Use the path validator of the selected provider
+   :id: comp_req__crypto_cert_mgmt__verif_validator
+   :version: 1
+   :reqtype: Functional
+   :security: YES
+   :safety: QM
+   :status: valid
+   :satisfied_by: comp__crypto_cert_management
+
+   The component shall verify certificates with the path validator of the
+   provider selected by the requested provider type, trying the fallback type
+   when the preferred provider supplies no validator.
+
+.. comp_req:: Pass the certificate inputs to the path validator
+   :id: comp_req__crypto_cert_mgmt__verif_inputs
+   :version: 1
+   :reqtype: Functional
+   :security: YES
+   :safety: QM
+   :status: valid
+   :satisfied_by: comp__crypto_cert_management
+
+   The component shall pass to the path validator the certificate to verify,
+   the presented chain, and the untrusted certificates.
+
+.. comp_req:: Compose the trust anchors
+   :id: comp_req__crypto_cert_mgmt__verif_anchors
+   :version: 1
+   :reqtype: Functional
+   :security: YES
+   :safety: QM
+   :status: valid
+   :satisfied_by: comp__crypto_cert_management
+
+   The component shall pass as trust anchors the explicit trusted
+   certificates together with the enabled members of the bound trust store.
+
+.. comp_req:: Pass a trust anchor only as an anchor
+   :id: comp_req__crypto_cert_mgmt__verif_anchor_only
+   :version: 1
+   :reqtype: Functional
+   :security: YES
+   :safety: QM
+   :status: valid
+   :satisfied_by: comp__crypto_cert_management
+
+   The component shall not pass a certificate that is also a trust anchor as
+   an untrusted certificate.
+
+.. comp_req:: Pass the chain termination policy
+   :id: comp_req__crypto_cert_mgmt__verif_chain_end
+   :version: 1
+   :reqtype: Functional
+   :security: YES
+   :safety: QM
+   :status: valid
+   :satisfied_by: comp__crypto_cert_management
+
+   The component shall pass to the path validator the chain termination
+   policy selected by the client, whether or not a trust store is bound.
+
+.. comp_req:: Supply the CRLs for revocation checking
+   :id: comp_req__crypto_cert_mgmt__verif_crls
+   :version: 1
+   :reqtype: Functional
+   :security: YES
+   :safety: QM
+   :status: valid
+   :satisfied_by: comp__crypto_cert_management
+
+   When the selected revocation check policy uses CRLs, the component shall
+   pass the CRLs held for the input certificates and for the members of the
+   bound trust store.
+
+.. comp_req:: Refuse a verification without a certificate
+   :id: comp_req__crypto_cert_mgmt__verif_no_leaf
+   :version: 1
+   :reqtype: Functional
+   :security: YES
+   :safety: QM
+   :status: valid
+   :satisfied_by: comp__crypto_cert_management
+
+   The component shall refuse a verification for which no certificate to
+   verify is set.
+
+.. comp_req:: Refuse a verification without a trust anchor
+   :id: comp_req__crypto_cert_mgmt__verif_no_anchor
+   :version: 1
+   :reqtype: Functional
+   :security: YES
+   :safety: QM
+   :status: valid
+   :satisfied_by: comp__crypto_cert_management
+
+   The component shall refuse a verification for which no trust anchor is
+   available.
+
+.. comp_req:: Return the validator's verdict
+   :id: comp_req__crypto_cert_mgmt__verif_verdict
+   :version: 1
+   :reqtype: Functional
+   :security: YES
+   :safety: QM
+   :status: valid
+   :satisfied_by: comp__crypto_cert_management
+
+   The component shall return the path validator's verdict unchanged.
+
 
 Dependency expectations
 -----------------------
 
 The component persists CRL material alongside the issuing certificate's slot
-and exposes it through ``ICertSlotHandler`` / ``ITrustStoreHandler`` for a
-verification provider to consume; CRL-based revocation checking itself is
-performed by that provider's verification context handler, not by this
-component. Certificate signing requests are assembled by a CSR-generation
+and exposes it through ``ICertSlotHandler`` / ``ITrustStoreHandler``. The
+certificate verification context handler is held by this component, which
+supplies the trust anchors and CRLs for a verification request. Path
+validation, including CRL-based revocation checking, is performed by a
+provider. Certificate signing requests are assembled by a CSR-generation
 context handler, which is expected to obtain the issuing signature from an
 exportable software key or, for hardware-bound keys, through a cross-context
 signing capability supplied by key management, without this component ever

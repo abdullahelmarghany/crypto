@@ -124,6 +124,19 @@ std::uint64_t ReadCrlNumber(const X509_CRL* crl)
     return result;
 }
 
+bool ReadEncodedCrlNumber(const X509_CRL* crl, UniqueAsn1Integer& number)
+{
+    int critical = 0;
+    number.reset(static_cast<ASN1_INTEGER*>(X509_CRL_get_ext_d2i(crl, NID_crl_number, &critical, nullptr)));
+    // critical is -1 when the extension is absent and -2 when it occurs more than once.
+    return number != nullptr || critical == -1;
+}
+
+bool IsDeltaCrl(const X509_CRL* crl)
+{
+    return X509_CRL_get_ext_by_NID(crl, NID_delta_crl, -1) >= 0;
+}
+
 bool ReadCrlMetadata(const X509_CRL* crl, score::crypto::CrlMetadata& metadata)
 {
     if (!ComputeSha256(crl, metadata.fingerprint))

@@ -350,6 +350,31 @@ CrlPtr MakeSignedCrl(X509* issuer, EVP_PKEY* issuer_key, bool include_next_updat
     return crl;
 }
 
+// Add a crlNumber extension whose value is an ASN.1 NULL in place of an INTEGER, then sign the CRL again.
+bool AddUndecodableCrlNumber(X509_CRL* crl, EVP_PKEY* issuer_key)
+{
+    const unsigned char null_value[]{0x05U, 0x00U};
+    std::unique_ptr<ASN1_OCTET_STRING, decltype(&ASN1_OCTET_STRING_free)> value{ASN1_OCTET_STRING_new(),
+                                                                                &ASN1_OCTET_STRING_free};
+    if (!value || ASN1_OCTET_STRING_set(value.get(), null_value, sizeof(null_value)) != 1)
+        return false;
+    std::unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)> extension{
+        X509_EXTENSION_create_by_NID(nullptr, NID_crl_number, 0, value.get()), &X509_EXTENSION_free};
+    if (!extension || X509_CRL_add_ext(crl, extension.get(), -1) != 1)
+        return false;
+    return X509_CRL_sign(crl, issuer_key, EVP_sha256()) > 0;
+}
+
+// Add a critical deltaCRLIndicator for the base CRL numbered 1, then sign the CRL again.
+bool AddDeltaCrlIndicator(X509_CRL* crl, EVP_PKEY* issuer_key)
+{
+    std::unique_ptr<ASN1_INTEGER, decltype(&ASN1_INTEGER_free)> base{ASN1_INTEGER_new(), &ASN1_INTEGER_free};
+    if (!base || ASN1_INTEGER_set(base.get(), 1) != 1 ||
+        X509_CRL_add1_ext_i2d(crl, NID_delta_crl, base.get(), 1, 0) != 1)
+        return false;
+    return X509_CRL_sign(crl, issuer_key, EVP_sha256()) > 0;
+}
+
 // Serialise an X509 certificate to raw DER bytes.
 std::vector<uint8_t> X509ToDer(X509* cert)
 {
@@ -585,7 +610,9 @@ TEST_F(ValidateCrlTest, ZeroIssuerCertSize_ReturnsInvalidArgument)
 
 // ---------------------------------------------------------------------------
 // Profile tests — a CRL without nextUpdate is not stored, since its metadata
-// would report the missing field as the epoch value 0.
+// would report the missing field as the epoch value 0. A CRL with a malformed
+// crlNumber is not stored, since CRL selection cannot order it. A delta CRL is
+// not stored, since it is not used as revocation evidence.
 // ---------------------------------------------------------------------------
 
 TEST_F(ValidateCrlTest, CrlWithoutNextUpdate_ReturnsCertificateParsingFailed)
@@ -600,6 +627,38 @@ TEST_F(ValidateCrlTest, CrlWithoutNextUpdate_ReturnsCertificateParsingFailed)
     const auto result = Validate(CrlToDer(crl.get()), FormatType::kDer, X509ToDer(cert.get()), FormatType::kDer);
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error(), DaemonErrorCode::kCertificateParsingFailed);
+}
+
+// A crlNumber that is present but not an INTEGER is refused; an absent crlNumber is accepted by the tests above.
+TEST_F(ValidateCrlTest, CrlWithUndecodableNumber_ReturnsCertificateParsingFailed)
+{
+    auto pkey = GenerateRsaKey();
+    ASSERT_TRUE(pkey) << "RSA key generation failed";
+    auto cert = MakeSelfSignedCert(pkey.get(), "Test-CA-BadCrlNumber");
+    ASSERT_TRUE(cert) << "Self-signed cert generation failed";
+    auto crl = MakeSignedCrl(cert.get(), pkey.get());
+    ASSERT_TRUE(crl) << "CRL generation failed";
+    ASSERT_TRUE(AddUndecodableCrlNumber(crl.get(), pkey.get())) << "crlNumber extension could not be added";
+
+    const auto result = Validate(CrlToDer(crl.get()), FormatType::kDer, X509ToDer(cert.get()), FormatType::kDer);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), DaemonErrorCode::kCertificateParsingFailed);
+}
+
+// A delta CRL lists only the changes since its base CRL; it is not stored as revocation evidence.
+TEST_F(ValidateCrlTest, DeltaCrl_ReturnsUnsupportedOperation)
+{
+    auto pkey = GenerateRsaKey();
+    ASSERT_TRUE(pkey) << "RSA key generation failed";
+    auto cert = MakeSelfSignedCert(pkey.get(), "Test-CA-DeltaCrl");
+    ASSERT_TRUE(cert) << "Self-signed cert generation failed";
+    auto crl = MakeSignedCrl(cert.get(), pkey.get());
+    ASSERT_TRUE(crl) << "CRL generation failed";
+    ASSERT_TRUE(AddDeltaCrlIndicator(crl.get(), pkey.get())) << "deltaCRLIndicator could not be added";
+
+    const auto result = Validate(CrlToDer(crl.get()), FormatType::kDer, X509ToDer(cert.get()), FormatType::kDer);
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error(), DaemonErrorCode::kUnsupportedOperation);
 }
 
 // ---------------------------------------------------------------------------

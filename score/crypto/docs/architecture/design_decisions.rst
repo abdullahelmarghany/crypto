@@ -1210,3 +1210,53 @@ Consequences
   dependencies must resolve during ``Create``.
 * A default dependency that is unavailable is reported to the first operation that needs it, not at
   startup.
+
+Revocation Checking of a Leaf That Is Its Own Trust Anchor
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. dec_rec:: Revocation Checking of a Leaf That Is Its Own Trust Anchor
+   :id: dec_rec__crypto__pinned_leaf_revocation
+   :version: 1
+   :status: accepted
+   :context: doc__crypto_daemon_architecture
+   :decision: When a revocation source is selected, a leaf certificate that is itself the trust anchor of its path is checked for revocation against its issuer's CRL. Every other trust anchor, and every certificate above it, is excluded from revocation checking.
+
+Context
+-------
+
+RFC 5280 treats the trust anchor as an input to path validation rather than as part of the path, so
+a trust anchor is never checked for revocation. With ``ChainTerminationPolicy::kTrustStoreTerminated``
+the trust anchor can be the leaf itself, for example a pinned device or server certificate. Following
+RFC 5280 strictly would then check no certificate at all: a pinned leaf that its issuer has revoked
+would still verify, and the result would not show that revocation was skipped.
+
+Decision
+--------
+
+* A leaf that is its own trust anchor is checked for revocation, under the selected revocation check
+  and coverage policies, as any other leaf.
+* Any other trust anchor that ends the path, and any certificate above it, needs no revocation
+  evidence, and no CRL is applied to it.
+
+The behaviour is specified by ``comp_req__crypto__cert_revocation_pinned_leaf`` and
+``comp_req__crypto__cert_revocation_anchor``.
+
+Consequences
+------------
+
+* A pinned leaf that its issuer has revoked is reported as ``kRevoked``.
+* The issuer's CRL is applied only when the issuer certificate is available to the verification, as
+  an untrusted certificate or a trust-store member.
+* A pinned self-signed leaf has no issuer other than itself, so no applicable CRL can exist for it
+  unless the leaf may sign CRLs. Under ``RevocationCheckPolicy::kCrlOnly`` with
+  ``RevocationCoveragePolicy::kFailClosed`` it is reported as ``kRevocationStatusUnavailable``. A caller
+  that pins a self-signed leaf selects ``RevocationCheckPolicy::kNone`` or
+  ``RevocationCoveragePolicy::kBestEffort`` for that verification, so skipping revocation is an
+  explicit choice.
+
+Alternatives Considered
+-----------------------
+
+Excluding the leaf like any other trust anchor follows RFC 5280 and lets a pinned self-signed leaf
+pass fail-closed coverage. It was rejected because a revocation of a pinned leaf issued by a CA would
+then be ignored without any indication in the result.

@@ -103,8 +103,10 @@ class ICertParser
     /// @param issuer_cert_format  Encoding format of the issuer certificate.
     /// @return Metadata from the validated CRL. Optional timestamps and
     ///         cRLNumber are zero when their fields are absent. kInternalError if
-    ///         the check cannot be performed; any other error means the CRL fails
-    ///         parsing, issuer matching, or signature verification.
+    ///         the check cannot be performed; kUnsupportedOperation for a delta
+    ///         CRL, which lists only the changes since its base CRL; any other
+    ///         error means the CRL fails parsing, issuer matching, or signature
+    ///         verification.
     [[nodiscard]] virtual score::crypto::Expected<score::crypto::CrlMetadata, common::DaemonErrorCode> ValidateCrl(
         const score::crypto::daemon::cert_management::CrlData& crl,
         const std::uint8_t* issuer_cert_data,

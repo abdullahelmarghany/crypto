@@ -38,6 +38,31 @@ Pkcs11HandlerFactory::Pkcs11HandlerFactory(const Pkcs11Module& module, Pkcs11Pro
 {
 }
 
+Expected<bool, common::DaemonErrorCode> Pkcs11HandlerFactory::IsAlgorithmSupported(
+    const common::HandlerId& handlerId,
+    const AlgorithmDescriptor& algorithm) const
+{
+    // Report what CreateHandler() would accept: the row must be one this
+    // provider maps, and the selected token must implement its mechanism.
+    if (handlerId == common::context_types::kHash)
+    {
+        if (!Pkcs11HashHandler::IsAlgorithmSupported(algorithm))
+        {
+            return false;
+        }
+        return m_provider.SupportsMechanism(detail::LookupHashMechanism(algorithm), CKF_DIGEST);
+    }
+    if (handlerId == common::context_types::kMac)
+    {
+        if (!Pkcs11MacHandler::IsAlgorithmSupported(algorithm))
+        {
+            return false;
+        }
+        return m_provider.SupportsMechanism(detail::LookupMacMechanism(algorithm), CKF_SIGN | CKF_VERIFY);
+    }
+    return false;
+}
+
 score::Result<common::Handler::Sptr> Pkcs11HandlerFactory::CreateHandler(const common::HandlerId& handlerId,
                                                                          const AlgorithmDescriptor& algorithm)
 {

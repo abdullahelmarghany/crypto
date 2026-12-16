@@ -173,6 +173,93 @@ to detect that the resource is still referenced by an active context — call
        // e.g. resource still used by an active context — destroy it first
    }
 
+Provider and Capability Discovery
+---------------------------------
+
+``ICryptoContext`` answers which providers exist and what they can do:
+
+- ``GetProviderInfo(provider_id)`` returns id, ``ProviderType``
+  (``kHardware`` or ``kSoftware`` as configured) and name.
+  This is registration metadata: it remains available when the provider
+  has not initialized, and the query does not initialize it or access its factories.
+  ``GetProviderInfo(resource)`` does the same for the resource's
+  ``primary_provider``. Unknown ids return ``kInvalidArgument``.
+- ``QueryCapabilities(algorithm)`` reports the operations that at least one
+  provider accepts for that name, as entries in ``operations``. Today these
+  are ``HASH``, ``MAC``, ``CIPHER``, ``SIGN``, ``VERIFY``, ``RANDOM`` and
+  ``GENERATE_KEY``, in that order. The daemon sends the names and the client
+  passes them through, so new operations reach applications without a client
+  change. ``supported`` is false and ``operations`` empty when no provider
+  accepts it, including for names outside the algorithm catalog.
+  An empty name reports the default random generator, CTR-DRBG, the same
+  generator a random context created without an algorithm uses.
+- ``QueryCapabilities()`` lists the providers and every catalog algorithm
+  with at least one operation, in catalog order. Each ECDSA curve/hash
+  pairing is a row of its own and is listed separately.
+
+The daemon resolves the name to its catalog row and first checks each
+provider's service-level ``ProviderCapability`` bits. ``kCrypto`` permits
+consulting its handler factory for crypto operations, and ``kKeyManagement``
+permits consulting its key factory for ``GENERATE_KEY``. A missing bit
+excludes the corresponding operations without accessing that factory;
+``kCertManagement`` alone does not permit either group.
+
+The eligible handler factories are asked ``IsAlgorithmSupported()`` and
+key factories ``IsOperationSupported(KEY_GENERATE, ...)`` with that
+descriptor. The service bits do not replace these algorithm-level tests. These
+are the same checks that context creation and key generation apply, so a
+reported operation is one that ``Create[Op]Context()`` or ``GenerateKey()``
+would accept for that algorithm on at least one provider. It does not check
+key slots, permissions or memory. The answer is the union over providers;
+it does not guarantee support by the default-selected provider or by every
+provider of a requested ``ProviderType``.
+
+The provider package serves the three queries as mediator queries
+(``ProviderInfoQuery``, ``AlgorithmCapabilitiesQuery`` and
+``SystemCapabilitiesQuery``), which ``ProviderQueryRegistrar`` registers
+when the daemon creates the mediator. Provider info reads the manager's
+registration metadata. The two capability queries share one
+``ProviderCapabilitySnapshot``: the initialized providers and, per catalog
+row, the operations they accept. The snapshot is taken on the first capability query,
+after the daemon has initialized its providers at startup. Successful and
+confirmed-unsupported probes are cached per provider, catalog algorithm and
+operation. A backend error such as PKCS#11 ``CKR_DEVICE_ERROR`` is logged;
+only failed probes are retried on subsequent queries. An error that would
+repeat for the same token and algorithm (``kUnsupportedOperation``, for
+example a token without ``C_GetMechanismInfo``, ``kUnsupportedAlgorithm`` or
+``kInvalidArgument``) is cached as unsupported for that provider instead of
+retried. Healthy-provider
+results remain cached, including when another provider initializes later.
+Checking the initialized-provider set never initializes a provider.
+
+Capability replies report the union of confirmed support, so a failed probe
+does not invalidate an operation confirmed by another provider. An algorithm
+query succeeds only when every reportable operation is determined: either at
+least one provider confirms support or all eligible probes confirm non-support.
+If a failed probe could add an operation not confirmed elsewhere, that algorithm
+query returns a backend error rather than a partial operation list. Failures
+for unrelated algorithms do not block it. During backend failures, the system
+listing may be a subset of confirmed support; omission from that listing is
+not proof of non-support. An unknown catalog
+name still returns no operations. A system query with unresolved probes and
+no confirmed operations also returns an error rather than an empty listing.
+Once every probe succeeds, queries use the cache without querying token
+mechanisms again. No public API or wire parameters change.
+The mediator only dispatches the operation codes.
+
+A single IPC reply is limited to about 2 KiB, which the full system listing
+can exceed. ``SYSTEM_CAPABILITIES`` is therefore paged: the request carries a
+cursor and a snapshot generation, the daemon fills each reply up to the
+response budget (``kMaxResponsePayloadBytes``) and returns the cursor of the
+next page and the generation of the snapshot it was cut from, and
+``QueryCapabilities()`` requests pages until the daemon reports the last one.
+The caller still receives one ``SystemCapabilities`` value. A later page is
+only served from a snapshot with the same reported providers and operations
+as the first one. Failed retries retain the generation; if a retry adds
+support or the provider set changes in between, the daemon refuses the page with ``kInvalidOperation`` and
+``QueryCapabilities()`` starts the listing again, at most three times, so the
+pages are always consistent with each other.
+
 Memory and Data Plane Model
 ---------------------------
 

@@ -13,8 +13,10 @@
 
 #ifndef SCORE_CRYPTO_SRC_DAEMON_PROVIDER_HANDLER_I_CRYPTO_HANDLER_FACTORY_HPP
 #define SCORE_CRYPTO_SRC_DAEMON_PROVIDER_HANDLER_I_CRYPTO_HANDLER_FACTORY_HPP
+#include "score/crypto/src/common/types.hpp"
 #include "score/crypto/src/daemon/common/algorithm_catalog.hpp"
 #include "score/crypto/src/daemon/common/context/i_handler.hpp"
+#include "score/crypto/src/daemon/common/daemon_error.hpp"
 #include "score/crypto/src/daemon/common/types.hpp"
 #include "score/result/result.h"
 #include <memory>
@@ -69,6 +71,22 @@ class ICryptoHandlerFactory
      *         no key management.
      */
     virtual ::score::Result<common::Handler::Sptr> CreateKeyManagementHandler() = 0;
+
+    /**
+     * @brief Tell whether CreateHandler() would accept this handler type and algorithm.
+     *
+     * Answers from the same gates CreateHandler() applies, without creating a
+     * handler or touching provider resources. Used for capability queries.
+     *
+     * @return false for unsupported algorithms, or a backend error if support cannot be determined.
+     *         Factories that do not report capabilities return false by default.
+     */
+    [[nodiscard]] virtual Expected<bool, common::DaemonErrorCode> IsAlgorithmSupported(
+        const common::HandlerId& /*handlerId*/,
+        const ::score::crypto::AlgorithmDescriptor& /*algorithm*/) const
+    {
+        return false;
+    }
 
   protected:
     ICryptoHandlerFactory() = default;

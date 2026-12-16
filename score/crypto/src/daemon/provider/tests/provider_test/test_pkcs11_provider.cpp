@@ -15,24 +15,32 @@
 #include <string_view>
 
 #include <array>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "score/crypto/src/daemon/common/actors.hpp"
 #include "score/crypto/src/daemon/common/algorithm_catalog.hpp"
 #include "score/crypto/src/daemon/common/types.hpp"
+#include "score/crypto/src/daemon/key_management/interfaces/key_management_operations.hpp"
+#include "score/crypto/src/daemon/mediator/mediator_operations.hpp"
 #include "score/crypto/src/daemon/provider/handler/operations/hash_handler_operations.hpp"
 #include "score/crypto/src/daemon/provider/i_provider.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/operations/hash/pkcs11_hash_executor.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/operations/hash/pkcs11_hash_handler.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/pkcs11_module.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/pkcs11_provider.hpp"
+#include "score/crypto/src/daemon/provider/provider_capability_query.hpp"
 #include "score/crypto/tests/pkcs11/pkcs11_test_env_setup.hpp"
 #include "score/tests/utility/test_utility.hpp"
 
@@ -593,6 +601,67 @@ class Pkcs11ProviderHashTest : public ::testing::Test
     std::shared_ptr<pkcs11::Pkcs11Provider> provider_;
 };
 
+TEST_F(Pkcs11ProviderHashTest, ConcurrentLazyKeyFactories)
+{
+    using KeyFactory = score::crypto::daemon::key_management::IKeyFactory;
+    using SlotHandler = score::crypto::daemon::key_management::IKeySlotHandler;
+    constexpr std::size_t kWorkers{32U};
+    std::array<std::shared_ptr<KeyFactory>, kWorkers> key_factories{};
+    std::array<std::shared_ptr<SlotHandler>, kWorkers> slot_handlers{};
+    std::mutex start_mutex;
+    std::condition_variable start_condition;
+    std::size_t waiting{0U};
+    bool start{false};
+    std::vector<std::thread> workers;
+    workers.reserve(kWorkers);
+
+    for (std::size_t index = 0U; index < kWorkers; ++index)
+    {
+        workers.emplace_back([&, index] {
+            {
+                std::unique_lock<std::mutex> lock(start_mutex);
+                ++waiting;
+                start_condition.notify_all();
+                start_condition.wait(lock, [&] {
+                    return start;
+                });
+            }
+            if ((index % 2U) == 0U)
+            {
+                key_factories[index] = provider_->GetKeyFactory();
+                slot_handlers[index] = provider_->GetKeySlotHandler({});
+            }
+            else
+            {
+                slot_handlers[index] = provider_->GetKeySlotHandler({});
+                key_factories[index] = provider_->GetKeyFactory();
+            }
+        });
+    }
+    {
+        std::unique_lock<std::mutex> lock(start_mutex);
+        start_condition.wait(lock, [&] {
+            return waiting == kWorkers;
+        });
+        start = true;
+    }
+    start_condition.notify_all();
+    for (auto& worker : workers)
+    {
+        worker.join();
+    }
+
+    const auto expected = provider_->GetKeyFactory();
+    ASSERT_NE(expected, nullptr);
+    std::set<SlotHandler*> distinct_slot_handlers;
+    for (std::size_t index = 0U; index < kWorkers; ++index)
+    {
+        EXPECT_EQ(key_factories[index], expected) << index;
+        EXPECT_NE(slot_handlers[index], nullptr) << index;
+        EXPECT_TRUE(distinct_slot_handlers.insert(slot_handlers[index].get()).second) << index;
+    }
+}
+
 class Pkcs11ProviderSoftCleanupHashTest : public Pkcs11ProviderHashTest
 {
   protected:
@@ -818,6 +887,57 @@ TEST_F(Pkcs11ProviderHashTest, RejectsUnsupportedAlgorithm)
     }
 }
 
+TEST_F(Pkcs11ProviderHashTest, CapabilitySnapshotRetriesAfterMechanismQueryFailure)
+{
+    CK_FUNCTION_LIST_PTR functions{nullptr};
+    ASSERT_EQ(C_GetFunctionList(&functions), CKR_OK);
+    ASSERT_NE(functions, nullptr);
+    struct RestoreMechanismQuery
+    {
+        CK_FUNCTION_LIST& functions;
+        CK_C_GetMechanismInfo original;
+        ~RestoreMechanismQuery()
+        {
+            functions.C_GetMechanismInfo = original;
+        }
+    } restore{*functions, functions->C_GetMechanismInfo};
+
+    auto manager = std::make_shared<provider::ProviderManager>();
+    ASSERT_TRUE(manager->RegisterProvider("PKCS11_TEST", provider_, common::CryptoProviderType::HARDWARE));
+    ASSERT_TRUE(manager->Initialize());
+    provider::AlgorithmCapabilitiesQuery query{std::make_shared<const provider::ProviderCapabilitySnapshot>(manager)};
+    namespace protocol = score::crypto::daemon::control_plane::protocol;
+    protocol::ControlRequestBuilder request_builder;
+    request_builder.forDataNodeId(1U)
+        .operation(score::crypto::daemon::mediator::operations::QueryCapabilities())
+        .with_in_string("SHA256");
+    const auto request = request_builder.build();
+    ASSERT_TRUE(request.has_value());
+
+    functions->C_GetMechanismInfo = [](CK_SLOT_ID, CK_MECHANISM_TYPE, CK_MECHANISM_INFO_PTR) -> CK_RV {
+        return CKR_DEVICE_ERROR;
+    };
+    protocol::OperationResponseBuilder failed_builder;
+    EXPECT_FALSE(query.Handle(request.value(), request->operations.front(), failed_builder));
+    const auto failed = failed_builder.build();
+    ASSERT_TRUE(failed.has_value());
+    ASSERT_EQ(failed->size(), 1U);
+    EXPECT_NE(failed->front().result, protocol::OPERATION_RESULT_SUCCESS);
+    EXPECT_TRUE(failed->front().parameters.empty());
+
+    functions->C_GetMechanismInfo = restore.original;
+    protocol::OperationResponseBuilder recovered_builder;
+    EXPECT_TRUE(query.Handle(request.value(), request->operations.front(), recovered_builder));
+    const auto recovered = recovered_builder.build();
+    ASSERT_TRUE(recovered.has_value());
+    ASSERT_EQ(recovered->size(), 1U);
+    ASSERT_EQ(recovered->front().result, protocol::OPERATION_RESULT_SUCCESS);
+    ASSERT_EQ(recovered->front().parameters.size(), 2U);
+    EXPECT_EQ(std::get<std::uint16_t>(recovered->front().parameters[0]), 1U);
+    const auto& name = std::get<common::OwnedBuffer>(recovered->front().parameters[1]);
+    EXPECT_EQ(std::string(name.begin(), name.end()), "HASH");
+}
+
 TEST_F(Pkcs11ProviderHashTest, QueriesSelectedTokenMechanisms)
 {
     const auto sha256 = provider_->SupportsMechanism(CKM_SHA256, CKF_DIGEST);
@@ -836,6 +956,41 @@ TEST_F(Pkcs11ProviderHashTest, QueriesSelectedTokenMechanisms)
     const auto hmac_sha256 = provider_->SupportsMechanism(CKM_SHA256_HMAC, CKF_SIGN | CKF_VERIFY);
     ASSERT_TRUE(hmac_sha256.has_value());
     EXPECT_TRUE(hmac_sha256.value());
+}
+
+TEST_F(Pkcs11ProviderHashTest, ReadsTokenKeyGenerationRanges)
+{
+    const auto aes_gen = provider_->GetMechanismInfo(CKM_AES_KEY_GEN);
+    ASSERT_TRUE(aes_gen.has_value());
+    ASSERT_TRUE(aes_gen.value().has_value());
+    EXPECT_NE(aes_gen.value()->flags & CKF_GENERATE, 0U);
+    EXPECT_LE(aes_gen.value()->ulMinKeySize, aes_gen.value()->ulMaxKeySize);
+
+    constexpr CK_MECHANISM_TYPE kUnknownVendorMechanism{CKM_VENDOR_DEFINED | 0x0053434FUL};
+    const auto unknown = provider_->GetMechanismInfo(kUnknownVendorMechanism);
+    ASSERT_TRUE(unknown.has_value());
+    EXPECT_FALSE(unknown.value().has_value());
+}
+
+TEST_F(Pkcs11ProviderHashTest, KeyGenerationSupportFollowsTheTokenKeySizeRange)
+{
+    const auto key_factory = provider_->GetKeyFactory();
+    ASSERT_NE(key_factory, nullptr);
+    const auto aes_gen = provider_->GetMechanismInfo(CKM_AES_KEY_GEN);
+    ASSERT_TRUE(aes_gen.has_value() && aes_gen.value().has_value());
+
+    // AES ranges are in bytes; the token's own range decides each key length.
+    for (const auto [algorithm, bytes] : {std::pair{score::crypto::Algorithm::kAes128, CK_ULONG{16U}},
+                                          std::pair{score::crypto::Algorithm::kAes192, CK_ULONG{24U}},
+                                          std::pair{score::crypto::Algorithm::kAes256, CK_ULONG{32U}}})
+    {
+        const bool in_range = (aes_gen.value()->ulMinKeySize <= bytes) && (bytes <= aes_gen.value()->ulMaxKeySize);
+        const auto supported =
+            key_factory->IsOperationSupported(score::crypto::daemon::key_management::operations::KEY_GENERATE,
+                                              *score::crypto::GetAlgorithmDescriptor(algorithm));
+        ASSERT_TRUE(supported.has_value()) << bytes;
+        EXPECT_EQ(supported.value(), in_range) << bytes;
+    }
 }
 
 TEST_F(Pkcs11ProviderHashTest, ReportsExecutorUpdateFailure)

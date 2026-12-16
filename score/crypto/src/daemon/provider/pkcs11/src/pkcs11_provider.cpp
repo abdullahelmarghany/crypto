@@ -378,9 +378,8 @@ bool Pkcs11Provider::ValidateSession(const CK_SESSION_HANDLE session) const noex
     return (rv == CKR_OK);
 }
 
-Expected<bool, score::crypto::daemon::common::DaemonErrorCode> Pkcs11Provider::SupportsMechanism(
-    const CK_MECHANISM_TYPE mechanism,
-    const CK_FLAGS requiredFlags) const noexcept
+Expected<std::optional<CK_MECHANISM_INFO>, score::crypto::daemon::common::DaemonErrorCode>
+Pkcs11Provider::GetMechanismInfo(const CK_MECHANISM_TYPE mechanism) const noexcept
 {
     if (!m_initialized || (m_module == nullptr) || (m_config.slotId == kSlotIdAutoDetect))
     {
@@ -397,13 +396,25 @@ Expected<bool, score::crypto::daemon::common::DaemonErrorCode> Pkcs11Provider::S
     const CK_RV rv = fns->C_GetMechanismInfo(m_config.slotId, mechanism, &mechanism_info);
     if (rv == CKR_OK)
     {
-        return (mechanism_info.flags & requiredFlags) == requiredFlags;
+        return std::optional<CK_MECHANISM_INFO>{mechanism_info};
     }
     if (rv == CKR_MECHANISM_INVALID)
     {
-        return false;
+        return std::optional<CK_MECHANISM_INFO>{};
     }
     return make_unexpected(Pkcs11Module::MapErrorReturn(rv));
+}
+
+Expected<bool, score::crypto::daemon::common::DaemonErrorCode> Pkcs11Provider::SupportsMechanism(
+    const CK_MECHANISM_TYPE mechanism,
+    const CK_FLAGS requiredFlags) const noexcept
+{
+    const auto mechanism_info = GetMechanismInfo(mechanism);
+    if (!mechanism_info.has_value())
+    {
+        return make_unexpected(mechanism_info.error());
+    }
+    return mechanism_info.value().has_value() && ((mechanism_info.value()->flags & requiredFlags) == requiredFlags);
 }
 
 // ============================================================================
@@ -434,6 +445,7 @@ handler::ICryptoHandlerFactory::Sptr Pkcs11Provider::GetCryptoHandlerFactory()
 
 std::shared_ptr<key_management::IKeyFactory> Pkcs11Provider::GetKeyFactory()
 {
+    std::lock_guard<std::mutex> lock(m_initialization_mutex);
     if (!m_key_factory)
     {
         // Lazy initialization: ensure key store exists first
@@ -449,6 +461,7 @@ std::shared_ptr<key_management::IKeyFactory> Pkcs11Provider::GetKeyFactory()
 std::shared_ptr<key_management::IKeySlotHandler> Pkcs11Provider::GetKeySlotHandler(
     const key_management::KeySlotConfig& /*config*/)
 {
+    std::lock_guard<std::mutex> lock(m_initialization_mutex);
     // Transient: a new Pkcs11KeySlotHandler is created per call and destroyed after
     // the operation. The shared Pkcs11KeyStore (opaque-id table) is retained
     // via m_key_store so PKCS#11 object handles remain valid across calls.

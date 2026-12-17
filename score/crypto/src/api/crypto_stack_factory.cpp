@@ -64,7 +64,7 @@ score::crypto::Expected<ShmSetupResponse, score::result::Error> SetupDataPlane(
                    .operation({actors::OP_ACTOR_MEDIATOR, med_ops::SHM_SETUP})
                    .with_in_val_uint64(0U)  // size=0; daemon uses config pool_size
                    .with_in_val_uint64(med_ops::SHM_WIRE_PROVIDER_TYPE_ABSENT)
-                   .with_in_val_uint64(med_ops::SHM_WIRE_PROVIDER_ID_UNBOUND)
+                   .with_in_val_uint16(med_ops::SHM_WIRE_PROVIDER_ID_UNBOUND)
                    .with_in_val_uint64(1U)  // is_pool=1
                    .build();
     if (!req.has_value())

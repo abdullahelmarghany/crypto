@@ -16,6 +16,7 @@
 #include "score/crypto/src/daemon/common/daemon_error.hpp"
 #include "score/crypto/src/daemon/config/inc/config.hpp"
 #include "score/crypto/src/daemon/control_plane/control_protocol.h"
+#include "score/crypto/src/daemon/data_plane/i_shm_registry.hpp"
 #include "score/crypto/src/daemon/mediator/mediator_operations.hpp"
 #include "score/crypto/src/daemon/mediator/src/context_assembler.hpp"
 #include "score/crypto/src/daemon/mediator/src/handler_selector.hpp"
@@ -26,6 +27,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -52,6 +54,22 @@ constexpr std::uint8_t kHardwarePreferredWire = 3U;
 // Operation codes outside the built-in set, used for mediator query registration.
 constexpr ActionCode kQueryAction = static_cast<ActionCode>(operations::CUSTOM_OP_START + 1U);
 constexpr ActionCode kUnlistedAction = static_cast<ActionCode>(operations::CUSTOM_OP_START + 2U);
+
+class StubShmRegistry final : public data_plane::IShmRegistry
+{
+  public:
+    Expected<ShmClientConfig, DaemonErrorCode> GetConfig(std::uint32_t /*uid*/) override
+    {
+        return score::crypto::make_unexpected(DaemonErrorCode::kResourceNotFound);
+    }
+
+    Expected<void, DaemonErrorCode> Register(std::uint32_t /*uid*/, std::size_t /*size*/) override
+    {
+        return {};
+    }
+
+    void Unregister(std::uint32_t /*uid*/, std::size_t /*size*/) override {}
+};
 
 // Exercises CTX_CREATE through the real mediator, ProviderManager, ProviderArbiter,
 // ContextAssembler, and DataManager. StubProvider instances supply controlled provider-side
@@ -84,6 +102,7 @@ class MediatorContextCreationTest : public ::testing::Test
         MediatorDependencies deps;
         deps.data_manager = m_data_manager;
         deps.provider_manager = m_provider_manager;
+        deps.shm_registry = std::make_shared<StubShmRegistry>();
         auto arbiter = std::make_shared<ProviderArbiter>(m_provider_manager, nullptr);
         auto handler_selector = std::make_shared<HandlerSelector>(arbiter, m_context_factories);
         deps.handler_selector = handler_selector;
@@ -127,6 +146,18 @@ class MediatorContextCreationTest : public ::testing::Test
     {
         const auto responses =
             Process(m_connection_id, {Operation(operations::CreateContext(), std::move(parameters))});
+        EXPECT_EQ(responses.size(), 1U);
+        return responses.at(0U);
+    }
+
+    control_plane::protocol::SingleOperationResponse CreateBulkShm(const common::ProviderId provider_id)
+    {
+        const auto responses = Process(m_connection_id,
+                                       {Operation(operations::CreateShmObject(),
+                                                  {std::uint64_t{64U},
+                                                   std::uint64_t{operations::SHM_WIRE_PROVIDER_TYPE_ABSENT},
+                                                   provider_id,
+                                                   std::uint64_t{0U}})});
         EXPECT_EQ(responses.size(), 1U);
         return responses.at(0U);
     }
@@ -176,6 +207,20 @@ class MediatorContextCreationTest : public ::testing::Test
     data_manager::DataNodeId m_connection_id{0U};
     std::unique_ptr<MediatorImpl> m_mediator;
 };
+
+TEST_F(MediatorContextCreationTest, BulkShmRejectsUnavailablePrimaryProviderWithoutFallback)
+{
+    const auto response = CreateBulkShm(common::ProviderId{42U});
+
+    EXPECT_EQ(response.result, ResultOf(CryptoError::kProviderNotAvailable));
+}
+
+TEST_F(MediatorContextCreationTest, BulkShmRejectsProviderWithoutShmSupportWithoutFallback)
+{
+    const auto response = CreateBulkShm(m_software->GetProviderId());
+
+    EXPECT_EQ(response.result, ResultOf(CryptoError::kUnsupportedOperation));
+}
 
 TEST_F(MediatorContextCreationTest, ValidRequestCreatesAContextAndReturnsItsId)
 {

@@ -64,8 +64,12 @@ class IMemoryAllocator
     /// @brief Allocates shared memory compatible with a specific resolved provider instance.
     /// @param size     Number of bytes to allocate.
     /// @param provider Resolved resource handle identifying the target provider.
-    /// @return Writable memory object on success, error on failure.
+    /// @return Writable memory object on success; kProviderNotAvailable when the resource's primary provider is
+    ///         unavailable, or kUnsupportedOperation when that provider does not support bulk shared-memory
+    ///         allocation.
     /// @note The allocated memory is not initialized.
+    /// @note This overload does not fall back to another provider because the returned memory must remain
+    ///       compatible with the resource's primary provider.
     virtual score::Result<IReadWriteMemory::Uptr> Allocate(std::size_t size, const CryptoResourceId& provider) = 0;
 
     /// @brief Returns the maximum allocation permitted for this application.

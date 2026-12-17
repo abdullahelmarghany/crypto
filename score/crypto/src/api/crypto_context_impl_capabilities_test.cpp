@@ -203,6 +203,17 @@ TEST_F(CryptoContextCapabilitiesTest, GetProviderInfoByResourceAsksForItsPrimary
     EXPECT_EQ(std::get<std::uint64_t>(m_connection->LastOperation().parameters[0]), 3U);
 }
 
+TEST_F(CryptoContextCapabilitiesTest, GetProviderInfoByResourceRejectsUnboundProviderWithoutRequest)
+{
+    CryptoResourceId resource{};
+
+    const auto info = m_context.GetProviderInfo(resource);
+
+    ASSERT_FALSE(info.has_value());
+    EXPECT_EQ(*info.error(), Code(CryptoErrorCode::kInvalidArgument));
+    EXPECT_TRUE(m_connection->Requests().empty());
+}
+
 TEST_F(CryptoContextCapabilitiesTest, GetProviderInfoMapsUnknownWireTypeToDefault)
 {
     for (const std::uint8_t wire_type : {std::uint8_t{0U}, std::uint8_t{5U}, std::uint8_t{0xFFU}})

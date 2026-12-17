@@ -20,8 +20,10 @@ cc_library(
         "//:__subpackages__",
     ],
     deps = [
+        "//score/crypto/src/common:common_types",
         "//score/crypto/src/daemon/common",
         "//score/crypto/src/daemon/control_plane:request_handler_hdr",
+        "//score/crypto/types:common_types",
     ],
 )
 
@@ -149,6 +151,7 @@ cc_test(
         "//score/crypto/src/daemon/common",
         "//score/crypto/src/daemon/config",
         "//score/crypto/src/daemon/control_plane:request_handler_hdr",
+        "//score/crypto/src/daemon/data_plane",
         "//score/crypto/src/daemon/provider:provider_manager",
         "//score/crypto/types",
         "@googletest//:gtest_main",

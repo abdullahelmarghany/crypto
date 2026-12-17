@@ -44,7 +44,7 @@ bool CertSlotResourceResolver::Resolve(std::uint64_t client_id,
         .return_value_uint64(static_cast<std::uint64_t>(node_id.value()))
         .return_value_uint8(static_cast<std::uint8_t>(score::crypto::ResourceType::kCertSlot))
         .return_value_bool(true)  // Certificate slots are persistent.
-        .return_value_uint16(0U)
+        .return_value_uint16(score::crypto::kUnboundProviderId)
         .return_success();
     return true;
 }

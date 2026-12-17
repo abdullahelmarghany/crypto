@@ -123,15 +123,15 @@ score::crypto::Expected<IReadWriteMemory::Uptr, CryptoErrorCode> ShmMemoryAlloca
     const std::uint64_t wire_provider_type = provider_type.has_value()
                                                  ? static_cast<std::uint64_t>(provider_type.value())
                                                  : med_ops::SHM_WIRE_PROVIDER_TYPE_ABSENT;
-    const std::uint64_t wire_provider_id = provider_id.has_value() ? static_cast<std::uint64_t>(provider_id.value())
-                                                                   : med_ops::SHM_WIRE_PROVIDER_ID_UNBOUND;
+    const std::uint16_t wire_provider_id =
+        provider_id.has_value() ? provider_id.value() : med_ops::SHM_WIRE_PROVIDER_ID_UNBOUND;
 
     // Build request: OP_ACTOR_MEDIATOR / SHM_SETUP (is_pool=0 — bulk object)
     auto request = protocol::OperationRequestBuilder()
                        .operation({actors::OP_ACTOR_MEDIATOR, med_ops::SHM_SETUP})
                        .with_in_val_uint64(size)
                        .with_in_val_uint64(wire_provider_type)
-                       .with_in_val_uint64(wire_provider_id)
+                       .with_in_val_uint16(wire_provider_id)
                        .with_in_val_uint64(0U)  // is_pool=false
                        .build();
 

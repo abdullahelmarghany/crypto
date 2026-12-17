@@ -34,12 +34,12 @@ class KeySlotResourceResolver final : public common::IResourceResolver
     /// @param km_service Service that resolves key-slot names. Must not be null.
     explicit KeySlotResourceResolver(KeyManagementService::Sptr km_service) noexcept;
 
-    /// @brief Resolve a key-slot name for a client and write its handle to the response.
+    /// @brief Resolve a key-slot name for a client and write its handle and primary-provider hint to the response.
     /// @param client_id Client requesting the key slot; its access to the slot is checked.
     /// @param session_id Session in which the slot is resolved; not used for key slots.
     /// @param resource_name Application-defined key-slot name.
     /// @param op_id Identifier of the resolution operation.
-    /// @param responseBuilder Builder receiving the slot handle, or the key management error as its public code.
+    /// @param responseBuilder Builder receiving the slot handle and provider hint, or the key management error.
     /// @return True if the name resolved to a key slot.
     [[nodiscard]] bool Resolve(std::uint64_t client_id,
                                std::uint64_t session_id,

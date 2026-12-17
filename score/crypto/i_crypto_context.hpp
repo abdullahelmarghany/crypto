@@ -217,7 +217,7 @@ class ICryptoContext
 
     /// @brief Gets provider information for the primary provider in CryptoResourceId.
     /// @param resourceId CryptoResourceId
-    /// @return Provider info with type and name
+    /// @return Provider info with type and name, or kInvalidArgument when the resource has no bound provider
     virtual score::Result<ProviderInfo> GetProviderInfo(const CryptoResourceId& resourceId) = 0;
 
     /// @brief Maps a numeric provider ID to human-readable metadata.

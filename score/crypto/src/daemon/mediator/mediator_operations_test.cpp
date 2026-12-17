@@ -68,6 +68,17 @@ TEST(MediatorOperationIdentifierTest, ActionValuesAreStableAndBelowCustomRange)
     }
 }
 
+TEST(ProviderHintContractTest, UsesSameUnboundSentinelAcrossApiDaemonAndWire)
+{
+    EXPECT_EQ(SHM_WIRE_PROVIDER_ID_UNBOUND, common::kInvalidProviderId);
+    EXPECT_EQ(SHM_WIRE_PROVIDER_ID_UNBOUND, score::crypto::kUnboundProviderId);
+}
+
+TEST(ProviderHintContractTest, ResourceDefaultsToUnboundProvider)
+{
+    EXPECT_EQ(score::crypto::CryptoResourceId{}.primary_provider, score::crypto::kUnboundProviderId);
+}
+
 // The provider subsystem serves these as mediator queries; the mediator factory
 // rejects a query registered for an action the mediator implements itself.
 TEST(MediatorOperationIdentifierTest, ProviderQueriesAreNotBuiltInActions)

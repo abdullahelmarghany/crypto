@@ -150,3 +150,18 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+cc_test(
+    name = "key_slot_resource_resolver_test",
+    srcs = ["core/key_slot_resource_resolver_test.cpp"],
+    deps = [
+        ":key_management",
+        ":key_management_headers",
+        "//score/crypto/src/daemon/config:config_types",
+        "//score/crypto/src/daemon/control_plane:request_handler_hdr",
+        "//score/crypto/src/daemon/data_manager",
+        "//score/crypto/src/daemon/provider:provider_headers",
+        "//score/crypto/src/daemon/provider:provider_manager",
+        "@googletest//:gtest_main",
+    ],
+)

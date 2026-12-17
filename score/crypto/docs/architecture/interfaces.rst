@@ -99,8 +99,10 @@ The public API surface is organized into the following interface groups:
    ``Allocate(size, provider_type = nullopt)`` for default or provider-category
    hints, and ``Allocate(size, provider)`` for zero-copy allocation bound to a
    specific resolved provider instance (``CryptoResourceId`` of type
-   ``kProvider``). Per-application quota is tracked via ``GetQuota()`` and
-   ``GetCurrentUsage()``.
+   ``kProvider``). Resource-bound allocation does not fall back to another
+   provider; it reports an error when the primary provider is unavailable or
+   does not support bulk shared-memory allocation. Per-application quota is
+   tracked via ``GetQuota()`` and ``GetCurrentUsage()``.
 
 .. real_arc_int:: Streaming Context Hierarchy
    :id: real_arc_int__crypto__streaming_contexts

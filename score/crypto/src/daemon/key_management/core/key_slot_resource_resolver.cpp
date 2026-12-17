@@ -19,6 +19,7 @@
 #include "score/crypto/types/common.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -44,12 +45,20 @@ bool KeySlotResourceResolver::Resolve(std::uint64_t client_id,
         return false;
     }
 
-    // The primary provider of a key slot is not tracked yet; 0 is returned in its place.
+    const auto provider_result = m_km_service->ResolveTargetProvider(
+        client_id,
+        common::CryptoProviderType::DEFAULT,
+        std::optional<data_manager::DataNodeId>{node_id_result.value()});
+    // The resource remains usable even when its configured provider is not currently
+    // resolvable. In that case, return the unbound sentinel as an advisory hint.
+    const auto primary_provider =
+        provider_result.has_value() ? provider_result.value() : common::kInvalidProviderId;
+
     responseBuilder.operation(op_id)
         .return_value_uint64(static_cast<std::uint64_t>(node_id_result.value()))
         .return_value_uint8(static_cast<std::uint8_t>(score::crypto::ResourceType::kKeySlot))
         .return_value_bool(true)  // Key slots are always persistent.
-        .return_value_uint16(0)
+        .return_value_uint16(primary_provider)
         .return_success();
     return true;
 }

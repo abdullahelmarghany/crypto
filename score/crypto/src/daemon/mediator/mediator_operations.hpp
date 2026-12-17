@@ -24,6 +24,7 @@
 #include "score/crypto/src/daemon/common/actors.hpp"
 #include "score/crypto/src/daemon/common/types.hpp"
 #include "score/crypto/src/daemon/control_plane/control_protocol.h"
+#include "score/crypto/types/common.hpp"
 
 namespace score::crypto::daemon::mediator::operations
 {
@@ -43,7 +44,11 @@ inline constexpr std::uint64_t SHM_WIRE_TRANSPORT_TYPE_ABSENT = 0xFFU;
 
 inline constexpr std::uint64_t SHM_WIRE_PROVIDER_TYPE_ABSENT = 0xFFU;
 
-inline constexpr std::uint64_t SHM_WIRE_PROVIDER_ID_UNBOUND = 0U;
+/// @brief Wire sentinel indicating that no provider ID hint is available.
+///
+/// Provider IDs are zero-based, so zero cannot represent an absent provider.
+inline constexpr common::ProviderId SHM_WIRE_PROVIDER_ID_UNBOUND = common::kInvalidProviderId;
+static_assert(SHM_WIRE_PROVIDER_ID_UNBOUND == score::crypto::kUnboundProviderId);
 
 using OperationAction = common::OperationAction;
 
@@ -155,7 +160,7 @@ inline control_plane::protocol::OperationIdentifier ResolveResource()
 // SHM_SETUP
 // Request:  uint64_t — size (bytes; 0 for pool — daemon uses deployment config size)
 //           uint64_t — wire ProviderType hint (SHM_WIRE_PROVIDER_TYPE_ABSENT if absent)
-//           uint64_t — numeric provider id hint (SHM_WIRE_PROVIDER_ID_UNBOUND if absent)
+//           uint16_t — numeric provider id hint (SHM_WIRE_PROVIDER_ID_UNBOUND if absent)
 //           uint64_t — is_pool (0 = bulk object, 1 = pool object)
 //
 // Response (is_pool=0 — bulk):

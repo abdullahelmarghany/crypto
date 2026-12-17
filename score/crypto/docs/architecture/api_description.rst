@@ -43,7 +43,7 @@ The API uses a two-phase resource identification model:
        ResourceType type;               // kProvider, kKeySlot, kCertSlot, kCertificateTrustStore,
                                         // kKey, kCertificate, kSecureObject, kDataObject, kSharedSecret
        ResourcePersistence persistence; // kPersistent or kEphemeral
-       uint16_t primary_provider;       // owning device/provider index (0 = unbound)
+       uint16_t primary_provider;       // owning device/provider index (invalid sentinel = unbound)
    };
 
 The struct is fully numeric, cheap to copy and hash, and includes
@@ -183,7 +183,8 @@ Provider and Capability Discovery
   This is registration metadata: it remains available when the provider
   has not initialized, and the query does not initialize it or access its factories.
   ``GetProviderInfo(resource)`` does the same for the resource's
-  ``primary_provider``. Unknown ids return ``kInvalidArgument``.
+  ``primary_provider``. Unknown ids and resources without a bound provider
+  return ``kInvalidArgument``.
 - ``QueryCapabilities(algorithm)`` reports the operations that at least one
   provider accepts for that name, as entries in ``operations``. Today these
   are ``HASH``, ``MAC``, ``CIPHER``, ``SIGN``, ``VERIFY``, ``RANDOM`` and
@@ -276,7 +277,10 @@ The data plane is architecturally independent of the IPC control plane:
 - ``IMemoryAllocator::Allocate(size, provider)`` allocates memory directly
   usable by a specific resolved provider instance (identified by a
   ``CryptoResourceId`` of type ``kProvider``), enabling the zero-copy path for
-  hardware/TEE providers.
+  hardware/TEE providers. This overload does not fall back to another provider:
+  it reports ``kProviderNotAvailable`` when the resource's primary provider is
+  unavailable and ``kUnsupportedOperation`` when that provider does not support
+  bulk shared-memory allocation.
 - ``IReadWriteMemory`` provides ``AsSpan()`` and ``AsWritableSpan()`` for
   passing data to operation contexts.
 - Memory regions are shared between library and daemon, so operation data does
@@ -425,7 +429,9 @@ Device Binding
 ``CryptoResourceId::primary_provider`` (``uint16_t``) identifies the owning
 device/provider. This embeds device binding directly in the handle so any
 code holding a reference knows which provider owns the resource without a
-daemon round-trip.
+daemon round-trip. Provider identifiers are zero-based. The maximum
+``uint16_t`` value, exposed as ``kUnboundProviderId``, indicates that no
+provider hint is available.
 
 Access Control
 --------------

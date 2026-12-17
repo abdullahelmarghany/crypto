@@ -81,11 +81,11 @@ TEST(SlotInfoBuilderTest, CompatibleProviders_AreCappedAtCapacity)
     EXPECT_EQ(info.compatible_providers.back(), 8U);
 }
 
-TEST(SlotInfoBuilderTest, NoResolvedProviders_LeavesProviderFieldsZero)
+TEST(SlotInfoBuilderTest, NoResolvedProviders_LeavesProviderUnbound)
 {
     const auto info = detail::BuildKeySlotInfo(MakeSlot(), score::crypto::KeySlotState::kOccupied);
 
-    EXPECT_EQ(info.primary_provider, 0U);
+    EXPECT_EQ(info.primary_provider, score::crypto::kUnboundProviderId);
     EXPECT_EQ(info.compatible_provider_count, 0U);
 }
 

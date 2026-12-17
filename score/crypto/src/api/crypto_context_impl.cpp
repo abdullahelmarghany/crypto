@@ -912,6 +912,12 @@ score::Result<ProviderInfo> CryptoContextImpl::GetProviderInfo(uint16_t provider
 
 score::Result<ProviderInfo> CryptoContextImpl::GetProviderInfo(const CryptoResourceId& resourceId)
 {
+    if (resourceId.primary_provider == kUnboundProviderId)
+    {
+        return score::Result<ProviderInfo>{
+            score::unexpect,
+            MakeError(CryptoErrorCode::kInvalidArgument, "Resource is not bound to a provider")};
+    }
     return GetProviderInfo(resourceId.primary_provider);
 }
 
@@ -1030,7 +1036,7 @@ std::optional<MemberInfo> ReadTrustStoreMember(Validator& validator)
     slot_id.id = slot_node_id.value();
     slot_id.type = ResourceType::kCertSlot;
     slot_id.persistence = ResourcePersistence::kPersistent;
-    slot_id.primary_provider = 0U;  // the member snapshot does not carry the provider
+    slot_id.primary_provider = kUnboundProviderId;  // the member snapshot does not carry the provider
 
     MemberInfo member{slot_id};
     if (!ReadFingerprint(validator, kTrustStoreMemberFingerprintIdx, member.sha256_fingerprint))

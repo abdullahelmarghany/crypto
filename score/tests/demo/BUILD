@@ -27,6 +27,7 @@ cc_test(
         "//score/crypto/src/daemon/common:algorithm_catalog",
         "//score/crypto/src/daemon/key_management",
         "//score/crypto/src/daemon/provider:provider_headers",
+        "//score/crypto/src/daemon/provider/handler:mac_handler_operations",
         "//score/crypto/src/daemon/provider/score_provider/openssl:provider_openssl_library",
         "//score/crypto/src/daemon/provider/score_provider/operations/mac:score_mac_handler",
         "@score_openssl//:openssl",

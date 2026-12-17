@@ -23,47 +23,33 @@
 #include <pkcs11.h>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace score::crypto::daemon::provider::pkcs11
 {
 
 class Pkcs11Module;
 
-/// @brief Executor (visitor) that translates generic MAC operation IDs to
-///        PKCS#11 C_Sign* / C_Verify* calls.
+/// @brief Executor that maps MAC operation IDs to the C_Sign* or C_Verify* calls the CTX_CREATE ContextMode selects.
 ///
-/// ### Operation mapping
-///   MAC_INIT    → C_SignInit  (eagerly, moves to STREAM_ACTIVE)
-///   MAC_UPDATE  → C_SignUpdate
-///   MAC_FINALIZE → C_SignFinal  (returns MAC bytes)
-///   MAC_VERIFY  → C_SignFinal  + constant-time compare with expected tag
-///   MAC_SS      → C_SignInit + C_SignUpdate + C_SignFinal (single-shot)
-///
-/// ### Key usage and verify path
-///   The current streaming verify path (Init → Update → Verify) feeds data via
-///   C_Sign* and finalises with C_SignFinal, then compares. This requires
-///   CKA_SIGN=true on the key.
-///
-///   PKCS#11 also provides symmetric C_Verify* APIs (C_VerifyInit /
-///   C_VerifyUpdate / C_VerifyFinal) that require only CKA_VERIFY=true and
-///   avoid materialising the computed tag.  Full use of C_Verify* for the
-///   streaming path would require knowing at MAC_INIT time whether the
-///   operation will end with MAC_FINALIZE or MAC_VERIFY — which in turn requires
-///   either a dual-context approach or deferred init.
-///
-///   ExecuteVerifyInit / ExecuteVerifyFinal are provided as first-class
-///   wrappers for the direct-verify (STREAM_INITIALIZED → MAC_VERIFY) path and
-///   future dual-context support.
-///
-/// ### C_SignInit placement
-///   C_SignInit is NOT called in InitializeContext(); it is deferred to the
-///   first MAC_UPDATE (or MAC_INIT if called explicitly).  All PKCS#11
-///   dispatch lives inside this executor.
+/// | Action       | Generate mode                           | Verify mode                        |
+/// |--------------|-----------------------------------------|------------------------------------|
+/// | MAC_INIT     | C_SignInit                              | C_VerifyInit                       |
+/// | MAC_UPDATE   | C_SignUpdate                            | C_VerifyUpdate                     |
+/// | MAC_FINALIZE | C_SignFinal, writes the tag             | rejected with kInvalidOperation    |
+/// | MAC_VERIFY   | C_SignFinal, constant-time tag compare  | C_VerifyFinal, the token compares  |
+/// | MAC_SS       | C_SignInit + C_Sign                     | C_VerifyInit + C_Verify            |
+/// Generate mode needs CKA_SIGN on the key, and verify mode needs CKA_VERIFY.
+/// A key the token refuses fails the first token call, in MAC_INIT or MAC_SS, with kAlgorithmInitializationFailed.
+/// STREAM_INITIALIZED and STREAM_ACTIVE both hold a token operation, and MAC_SS runs only in IDLE.
 class Pkcs11MacExecutor final
 {
   public:
     /// @brief Construct executor with a reference to the initialised PKCS#11 module.
     explicit Pkcs11MacExecutor(const Pkcs11Module& module) noexcept;
+
+    /// @brief Construct executor over an explicit function list, for tests that stub the token.
+    explicit Pkcs11MacExecutor(CK_FUNCTION_LIST& function_list) noexcept;
 
     ~Pkcs11MacExecutor() = default;
 
@@ -78,7 +64,8 @@ class Pkcs11MacExecutor final
     /// @param operationAction  MAC operation action (MAC_UPDATE, MAC_FINALIZE, etc.).
     /// @param request          Operation config with input/output parameters.
     /// @param currentState     Current streaming state of the handler.
-    /// @param nextState        Output: the state the handler should transition to on success.
+    /// @param nextState        Output: the state the handler moves to.
+    ///                         It is set on failure too, since a failed token call may end the operation.
     [[nodiscard]] Expected<common::ResponseParameters, score::crypto::daemon::common::DaemonErrorCode> Execute(
         Pkcs11MacExecutionContext& ctx,
         common::OperationAction operationAction,
@@ -90,8 +77,11 @@ class Pkcs11MacExecutor final
     ///
     /// For the sign path (kGenerate), calls C_SignFinal with a dummy buffer.
     /// For the verify path (kVerify), calls C_VerifyFinal with a dummy tag.
-    /// Safe to call when no operation is active (error ignored).
-    void Abort(CK_SESSION_HANDLE session, score::crypto::OperationMode operation_mode) noexcept;
+    /// @return Success when the session holds no operation afterwards, including when none was active.
+    ///         Otherwise the mapped PKCS#11 error of a failure that may leave the operation open.
+    [[nodiscard]] Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> Abort(
+        CK_SESSION_HANDLE session,
+        score::crypto::OperationMode operation_mode) noexcept;
 
   private:
     /// @brief Validate a streaming action against the current state.
@@ -100,17 +90,12 @@ class Pkcs11MacExecutor final
                              common::StreamOperationState currentState,
                              common::StreamOperationState& nextState) noexcept;
 
-    /// @brief Call C_SignInit or C_VerifyInit depending on use_verify.
-    ///        Calls C_SignInit when STREAM_INITIALIZED (deferred init from InitializeContext);
-    ///        no-op when STREAM_ACTIVE (already initialised via MAC_INIT).
-    [[nodiscard]] Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> EnsureInitialized(
-        CK_SESSION_HANDLE session,
-        CK_MECHANISM& mechanism,
-        CK_OBJECT_HANDLE key_object,
-        bool use_verify,
-        common::StreamOperationState currentState) noexcept;
-
     // --- Per-action dispatch helpers (called from Execute) ---------------------
+
+    /// @brief State after a token call failed in UPDATE, FINALIZE or VERIFY.
+    /// @return IDLE when Abort() confirms no operation is left, otherwise @p currentState.
+    [[nodiscard]] common::StreamOperationState EndFailedOperation(Pkcs11MacExecutionContext& ctx,
+                                                                  common::StreamOperationState currentState) noexcept;
 
     [[nodiscard]] Expected<common::ResponseParameters, score::crypto::daemon::common::DaemonErrorCode> HandleInit(
         Pkcs11MacExecutionContext& ctx,
@@ -142,17 +127,23 @@ class Pkcs11MacExecutor final
     [[nodiscard]] Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode>
     ExecuteSignInit(CK_SESSION_HANDLE session, CK_MECHANISM& mechanism, CK_OBJECT_HANDLE key_object) noexcept;
 
-    /// @brief Call C_SignUpdate with data from request[0].
+    /// @brief Call C_SignUpdate with @p data.
+    ///        An empty chunk makes no token call.
     [[nodiscard]] Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> ExecuteSignUpdate(
         CK_SESSION_HANDLE session,
-        common::RequestParameters& request) noexcept;
+        score::cpp::span<const std::uint8_t> data) noexcept;
 
-    /// @brief Call C_SignFinal, writing output to request[0].
-    [[nodiscard]] Expected<common::ResponseParameters, score::crypto::daemon::common::DaemonErrorCode>
-    ExecuteSignFinal(CK_SESSION_HANDLE session, std::size_t mac_size, common::RequestParameters& request) noexcept;
+    /// @brief Call C_SignFinal, writing the tag to @p tag.
+    /// @pre @p tag holds at least the MAC size.
+    [[nodiscard]] Expected<common::ResponseParameters, score::crypto::daemon::common::DaemonErrorCode> ExecuteSignFinal(
+        CK_SESSION_HANDLE session,
+        score::cpp::span<std::uint8_t> tag) noexcept;
 
-    /// @brief Perform a complete single-shot sign: C_SignInit + C_SignUpdate + C_SignFinal.
-    ///        Data buffer in request[0], output in request[1].
+    /// @brief Single-shot MAC with the single-part API: C_SignInit + C_Sign.
+    ///        Data in request[0], which may be empty, and the tag output buffer in request[1].
+    ///        A sign operation left open on the token is ended before C_SignInit.
+    /// @return The tag length C_Sign reports, kInsufficientBufferSize for a buffer below @p mac_size, or the mapped
+    ///         token error when C_Sign fails.
     [[nodiscard]] Expected<common::ResponseParameters, score::crypto::daemon::common::DaemonErrorCode>
     ExecuteSignSingleShot(CK_SESSION_HANDLE session,
                           CK_MECHANISM& mechanism,
@@ -160,43 +151,35 @@ class Pkcs11MacExecutor final
                           std::size_t mac_size,
                           common::RequestParameters& request) noexcept;
 
-    /// @brief Compute MAC over streamed data and compare with expected tag (constant-time).
-    ///        MAC_VERIFY always receives exactly one parameter: the expected tag.
-    ///        When need_init is true (STREAM_INITIALIZED), C_SignInit is called first
-    ///        (HMAC of empty data); when false (STREAM_ACTIVE), data was already
-    ///        fed via C_SignUpdate — this call finalises and compares.
-    ///
-    ///        NOTE: requires CKA_SIGN=true.  For keys with CKA_SIGN=false /
-    ///        CKA_VERIFY=true use ExecuteVerifyFinal() after a C_VerifyInit +
-    ///        C_VerifyUpdate chain.  See TODO in pkcs11_mac_executor.cpp.
+    /// @brief Generate-mode MAC_VERIFY: C_SignFinal ends the stream, then a constant-time compare checks the tag.
+    /// @pre @p expected_tag holds exactly @p mac_size bytes.
+    /// @return A bool verdict, or kAlgorithmExecutionFailed when C_SignFinal fails or returns a tag of another size.
     [[nodiscard]] Expected<common::ResponseParameters, score::crypto::daemon::common::DaemonErrorCode>
     ExecuteSignVerify(CK_SESSION_HANDLE session,
-                      CK_MECHANISM& mechanism,
-                      CK_OBJECT_HANDLE key_object,
                       std::size_t mac_size,
-                      bool need_init,
-                      common::RequestParameters& request) noexcept;
+                      score::cpp::span<const std::uint8_t> expected_tag) noexcept;
 
-    /// @brief Call C_VerifyInit(session, mechanism, key_object).
-    ///        Use when the key has CKA_VERIFY=true.
+    /// @brief Call C_VerifyInit for a verify-mode MAC_INIT or MAC_SS.
     [[nodiscard]] Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode>
     ExecuteVerifyInit(CK_SESSION_HANDLE session, CK_MECHANISM& mechanism, CK_OBJECT_HANDLE key_object) noexcept;
 
-    /// @brief Call C_VerifyUpdate with data from request[0].
-    ///        Symmetric counterpart of ExecuteSignUpdate for the verify path.
+    /// @brief Call C_VerifyUpdate with @p data.
+    ///        An empty chunk makes no token call.
     [[nodiscard]] Expected<std::monostate, score::crypto::daemon::common::DaemonErrorCode> ExecuteVerifyUpdate(
         CK_SESSION_HANDLE session,
-        common::RequestParameters& request) noexcept;
+        score::cpp::span<const std::uint8_t> data) noexcept;
 
-    /// @brief Call C_VerifyFinal with the expected tag.
-    ///        Returns ResponseParameters{uint64: 1=match, 0=mismatch}.
-    ///        Must be preceded by ExecuteVerifyInit + zero or more ExecuteVerifyUpdate calls.
+    /// @brief Verify-mode MAC_VERIFY: C_VerifyFinal ends the stream and the token compares the tag.
+    /// @pre ExecuteVerifyInit started the operation on @p session.
+    /// @return A bool verdict, or kAlgorithmExecutionFailed when C_VerifyFinal fails other than by a mismatch.
     [[nodiscard]] Expected<common::ResponseParameters, score::crypto::daemon::common::DaemonErrorCode>
     ExecuteVerifyFinal(CK_SESSION_HANDLE session, const uint8_t* expected_tag, std::size_t tag_len) noexcept;
 
-    /// @brief Single-shot verify: C_VerifyInit + C_VerifyUpdate + C_VerifyFinal.
-    ///        Symmetric counterpart of ExecuteSignSingleShot for keys with CKA_VERIFY=true.
-    ///        Data in request[0], expected tag in request[1].
+    /// @brief Single-shot verify with the single-part API: C_VerifyInit + C_Verify.
+    ///        Data in request[0], which may be empty, and the expected tag in request[1].
+    ///        A verify operation left open on the token is ended before C_VerifyInit.
+    /// @return A bool verdict, kInvalidArgument for a tag of another size than @p mac_size, or the mapped token error
+    ///         when C_Verify fails for a reason other than a mismatch.
     [[nodiscard]] Expected<common::ResponseParameters, score::crypto::daemon::common::DaemonErrorCode>
     ExecuteVerifySingleShot(CK_SESSION_HANDLE session,
                             CK_MECHANISM& mechanism,
@@ -204,7 +187,6 @@ class Pkcs11MacExecutor final
                             std::size_t mac_size,
                             common::RequestParameters& request) noexcept;
 
-    const Pkcs11Module& m_module;
     CK_FUNCTION_LIST* m_functionList;
 };
 

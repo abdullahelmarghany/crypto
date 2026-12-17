@@ -12,6 +12,7 @@
  ********************************************************************************/
 
 #include "score/crypto/src/daemon/provider/score_provider/operations/mac/score_mac_handler.hpp"
+#include "score/crypto/src/daemon/common/context/context_mode.hpp"
 #include "score/crypto/src/daemon/provider/score_provider/operations/mac/mac_executor.hpp"
 
 namespace score::crypto::daemon::provider::score_provider::operations::mac
@@ -32,9 +33,25 @@ Expected<ResponseParameters, DaemonErrorCode> ScoreMacHandler::Execute(const com
     return m_executor->Execute(*this, operationId, request);
 }
 
-Expected<std::monostate, DaemonErrorCode> ScoreMacHandler::InitializeContext(
-    const score::crypto::daemon::common::InitializationParams& /*init_params*/)
+void ScoreMacHandler::ExtractOperationMode(
+    const score::crypto::daemon::common::InitializationParams& init_params) noexcept
 {
+    const auto mode = common::ExtractContextMode(init_params.context_creation_params);
+    if (!mode.has_value())
+    {
+        return;
+    }
+    const auto operation_mode = common::ToOperationMode(mode.value());
+    if (operation_mode.has_value())
+    {
+        m_operation_mode = operation_mode.value();
+    }
+}
+
+Expected<std::monostate, DaemonErrorCode> ScoreMacHandler::InitializeContext(
+    const score::crypto::daemon::common::InitializationParams& init_params)
+{
+    ExtractOperationMode(init_params);
     m_state = StreamOperationState::IDLE;
     return std::monostate{};
 }
@@ -55,24 +72,35 @@ std::size_t ScoreMacHandler::GetMacSize() const noexcept
 }
 
 Expected<std::monostate, DaemonErrorCode> ScoreMacHandler::InitMac(
-    const std::optional<common::RequestParameter> /*initialDataOrIV*/)
+    std::optional<score::cpp::span<const std::uint8_t>> /*iv*/)
 {
     return make_unexpected(DaemonErrorCode::kUnsupportedOperation);
 }
 
-Expected<std::monostate, DaemonErrorCode> ScoreMacHandler::UpdateMac(const common::RequestParameter& /*dataToMac*/)
+Expected<std::monostate, DaemonErrorCode> ScoreMacHandler::UpdateMac(score::cpp::span<const std::uint8_t> /*data*/)
 {
     return make_unexpected(DaemonErrorCode::kUnsupportedOperation);
 }
 
-Expected<ResponseParameters, DaemonErrorCode> ScoreMacHandler::FinalizeMac(
-    std::optional<common::RequestParameter> /*macOutput*/,
-    const std::optional<common::RequestParameter> /*finalDataToMac*/)
+Expected<std::size_t, DaemonErrorCode> ScoreMacHandler::FinalizeMac(score::cpp::span<std::uint8_t> /*tag*/)
 {
     return make_unexpected(DaemonErrorCode::kUnsupportedOperation);
 }
 
-Expected<bool, DaemonErrorCode> ScoreMacHandler::VerifyMac(const common::RequestParameter& /*expectedTag*/)
+Expected<bool, DaemonErrorCode> ScoreMacHandler::VerifyMac(score::cpp::span<const std::uint8_t> /*expected_tag*/)
+{
+    return make_unexpected(DaemonErrorCode::kUnsupportedOperation);
+}
+
+Expected<std::size_t, DaemonErrorCode> ScoreMacHandler::SingleShotMac(score::cpp::span<const std::uint8_t> /*data*/,
+                                                                      score::cpp::span<std::uint8_t> /*tag*/)
+{
+    return make_unexpected(DaemonErrorCode::kUnsupportedOperation);
+}
+
+Expected<bool, DaemonErrorCode> ScoreMacHandler::SingleShotVerifyMac(
+    score::cpp::span<const std::uint8_t> /*data*/,
+    score::cpp::span<const std::uint8_t> /*expected_tag*/)
 {
     return make_unexpected(DaemonErrorCode::kUnsupportedOperation);
 }

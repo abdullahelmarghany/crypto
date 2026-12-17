@@ -54,9 +54,34 @@ cc_test(
 )
 
 cc_test(
+    name = "test_provider_mac",
+    srcs = ["test_provider_mac.cpp"],
+    data = ["//score/tests/test_vectors/mac:mac_test_vectors"],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:openssl_backend_active": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/common:algorithm_catalog",
+        "//score/crypto/src/daemon/common/context:context_mode",
+        "//score/crypto/src/daemon/key_management:key_management_headers",
+        "//score/crypto/src/daemon/provider:provider_headers",
+        "//score/crypto/src/daemon/provider/handler:crypto_handler_factory_headers",
+        "//score/crypto/src/daemon/provider/handler:mac_handler_operations",
+        "//score/crypto/src/daemon/provider/score_provider/openssl:provider_openssl_library",
+        "//score/tests/utility",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "test_pkcs11_provider",
     srcs = ["test_pkcs11_provider.cpp"],
-    data = ["//score/tests/test_vectors/hash:hash_test_vectors"],
+    data = [
+        "//score/tests/test_vectors/hash:hash_test_vectors",
+        "//score/tests/test_vectors/mac:mac_test_vectors",
+    ],
     target_compatible_with = select({
         "//score/crypto/src/backend:pkcs11_backend_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -64,12 +89,16 @@ cc_test(
     deps = [
         "//score/crypto/src/backend:active_pkcs11_backend",  # Selected PKCS#11 backend
         "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/common/context:context_mode",
         "//score/crypto/src/daemon/common:algorithm_catalog",
         "//score/crypto/src/daemon/mediator:mediator_operations",
         "//score/crypto/src/daemon/provider:provider_capability_query",
         "//score/crypto/src/daemon/provider:provider_headers",
+        "//score/crypto/src/daemon/key_management:key_management_headers",
         "//score/crypto/src/daemon/provider/handler:hash_handler_operations",
+        "//score/crypto/src/daemon/provider/handler:mac_handler_operations",
         "//score/crypto/src/daemon/provider/pkcs11:provider_pkcs11_library",
+        "//score/crypto/tests/pkcs11:pkcs11_digest_stub",
         "//score/crypto/tests/pkcs11:pkcs11_test_env_setup",
         "//score/tests/utility",
         "@googletest//:gtest",

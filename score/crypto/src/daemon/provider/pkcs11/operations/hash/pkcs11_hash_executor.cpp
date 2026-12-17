@@ -66,14 +66,12 @@ Expected<ResponseParameters, score::crypto::daemon::common::DaemonErrorCode> Pkc
     namespace ops = handler::hash_handler_operations;
     nextState = currentState;
 
-    // --- Single-shot: no stream state transition needed ---
     if (operationAction == ops::HASH_SS)
     {
         if (currentState != StreamOperationState::IDLE)
         {
             return make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kOperationInProgress);
         }
-        nextState = StreamOperationState::IDLE;
         return ExecuteDigestSingleShot(ctx.session, ctx.mechanism, request);
     }
 

@@ -82,7 +82,7 @@ Pkcs11MacHandler::~Pkcs11MacHandler()
     // Abort any in-progress operation on the operational session before releasing.
     if (m_state != common::StreamOperationState::IDLE && m_op_session != CK_INVALID_HANDLE)
     {
-        m_executor->Abort(m_op_session, m_ctx.operation_mode);
+        (void)m_executor->Abort(m_op_session, m_ctx.operation_mode);
     }
     m_resolved_key = {};  // destructor clears the in-use flag automatically
     if (m_provider != nullptr && m_session != CK_INVALID_HANDLE)
@@ -157,8 +157,7 @@ Pkcs11MacHandler::InitializeContext(const score::crypto::daemon::common::Initial
             return score::crypto::make_unexpected(resolved.error());
         }
 
-        // Store the resolved session and object.  C_SignInit/C_VerifyInit is deferred to the
-        // executor and called lazily before the first sign/verify operation.
+        // No token call here. MAC_INIT starts the token operation.
         m_op_session = resolved->session();
         m_ctx.session = resolved->session();
         m_ctx.key_object = resolved->object();
@@ -176,8 +175,8 @@ Pkcs11MacHandler::InitializeContext(const score::crypto::daemon::common::Initial
         }
 
         m_resolved_key = std::move(*resolved);  // holds in-use flag for session objects
-        m_state = StreamOperationState::STREAM_INITIALIZED;
-        m_init_params = init_params;  // Saved so Reset() can restore the key binding.
+        m_bound_key = init_params.bound_key_handler;
+        m_provider_id = init_params.provider_id;
     }
 
     return std::monostate{};
@@ -187,7 +186,11 @@ score::crypto::Expected<std::monostate, score::crypto::daemon::common::DaemonErr
 {
     if (m_state != StreamOperationState::IDLE)
     {
-        m_executor->Abort(m_op_session, m_ctx.operation_mode);
+        const auto ended = m_executor->Abort(m_op_session, m_ctx.operation_mode);
+        if (!ended.has_value())
+        {
+            return score::crypto::make_unexpected(ended.error());
+        }
     }
     m_resolved_key = {};  // move-assigns empty key; operator= clears the flag before replacing
     m_op_session = CK_INVALID_HANDLE;
@@ -195,8 +198,11 @@ score::crypto::Expected<std::monostate, score::crypto::daemon::common::DaemonErr
     m_ctx.session = CK_INVALID_HANDLE;
     m_state = StreamOperationState::IDLE;
 
-    // Re-run InitializeContext with the saved params to restore the key binding.
-    return InitializeContext(m_init_params);
+    // With no creation params, InitializeContext() keeps the CTX_CREATE operation mode in m_ctx.
+    common::InitializationParams params{};
+    params.provider_id = m_provider_id;
+    params.bound_key_handler = m_bound_key;
+    return InitializeContext(params);
 }
 
 // ---------------------------------------------------------------------------
@@ -237,15 +243,13 @@ score::crypto::Expected<ResponseParameters, score::crypto::daemon::common::Daemo
     {
         score::mw::log::LogError() << LOG_PREFIX
                                    << "Execute: no key bound - call InitializeContext with keyOpaqueId first";
-        return score::crypto::make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kStreamNotInitialized);
+        return score::crypto::make_unexpected(score::crypto::daemon::common::DaemonErrorCode::kKeySlotEmpty);
     }
 
     StreamOperationState nextState{m_state};
     auto result = m_executor->Execute(m_ctx, operationId.operationAction, request, m_state, nextState);
-    if (result.has_value())
-    {
-        m_state = nextState;
-    }
+    // The executor may end the token operation after a failure, so its state applies either way.
+    m_state = nextState;
     return result;
 }
 

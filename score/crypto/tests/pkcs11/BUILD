@@ -44,3 +44,16 @@ cc_library(
         "@googletest//:gtest",
     ],
 )
+
+# PKCS#11 digest function stubs for tests that inject token failures without a token.
+cc_library(
+    name = "pkcs11_digest_stub",
+    testonly = True,
+    hdrs = ["pkcs11_digest_stub.hpp"],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:pkcs11_backend_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//:__subpackages__"],
+    deps = ["//score/crypto/src/backend:active_pkcs11_backend"],
+)

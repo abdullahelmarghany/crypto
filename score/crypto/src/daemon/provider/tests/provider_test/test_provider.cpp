@@ -225,7 +225,12 @@ TEST_P(ProviderHashAlgorithmTest, SupportsSingleShotStreamingResetAndDigestSize)
     common::RequestParameters finalizeRequest{
         score::cpp::span<std::uint8_t>{streamingOutput.data(), streamingOutput.size()},
     };
-    ASSERT_TRUE(hashHandler->Execute(MakeHashOp(ops::HASH_FINALIZE), finalizeRequest).has_value());
+    const auto finalizeResult = hashHandler->Execute(MakeHashOp(ops::HASH_FINALIZE), finalizeRequest);
+    ASSERT_TRUE(finalizeResult.has_value());
+    ASSERT_EQ(finalizeResult.value().size(), 1U);
+    const auto* finalizeWritten = std::get_if<std::uint64_t>(&finalizeResult.value().front());
+    ASSERT_NE(finalizeWritten, nullptr);
+    EXPECT_EQ(*finalizeWritten, testData.digest_size);
     EXPECT_EQ(streamingOutput, expectedHello);
 
     ASSERT_TRUE(hashHandler->Execute(MakeHashOp(ops::HASH_INIT), initRequest).has_value());
@@ -326,6 +331,50 @@ TEST_F(ProviderHashTest, ReportsHashStreamStateViolations)
     ASSERT_TRUE(hashHandler->Execute(MakeHashOp(ops::HASH_INIT), initRequest).has_value());
     EXPECT_TRUE(hashHandler->Execute(MakeHashOp(ops::HASH_INIT), initRequest).has_value())
         << "Init on an active stream must restart it";
+}
+
+TEST_F(ProviderHashTest, SingleShotIsRejectedWhileAStreamIsOpenAndLeavesTheStreamIntact)
+{
+    auto factory = provider_->GetCryptoHandlerFactory();
+    ASSERT_NE(factory, nullptr);
+    auto handlerResult = factory->CreateHandler("HASH", Row("SHA256"));
+    ASSERT_TRUE(handlerResult.has_value());
+    auto hashHandler = handlerResult.value();
+    ASSERT_TRUE(hashHandler->InitializeContext(score::crypto::daemon::common::InitializationParams{}).has_value());
+
+    const std::array<std::uint8_t, 1U> input{0x42U};
+    std::array<std::uint8_t, 32U> singleShotOutput{};
+    std::array<std::uint8_t, 32U> streamOutput{};
+    const common::RequestParameters singleShot{
+        score::cpp::span<const std::uint8_t>{input.data(), input.size()},
+        score::cpp::span<std::uint8_t>{singleShotOutput.data(), singleShotOutput.size()},
+    };
+    const common::RequestParameters update{
+        score::cpp::span<const std::uint8_t>{input.data(), input.size()},
+    };
+    const common::RequestParameters finalize{
+        score::cpp::span<std::uint8_t>{streamOutput.data(), streamOutput.size()},
+    };
+    const auto execute = [&hashHandler](common::OperationAction action, common::RequestParameters request) {
+        return hashHandler->Execute(MakeHashOp(action), request);
+    };
+
+    ASSERT_TRUE(execute(ops::HASH_INIT, {}).has_value());
+    const auto afterInit = execute(ops::HASH_SS, singleShot);
+    ASSERT_FALSE(afterInit.has_value());
+    EXPECT_EQ(afterInit.error(), common::DaemonErrorCode::kOperationInProgress);
+
+    ASSERT_TRUE(execute(ops::HASH_UPDATE, update).has_value()) << "A rejected single-shot must not end the stream";
+    const auto afterUpdate = execute(ops::HASH_SS, singleShot);
+    ASSERT_FALSE(afterUpdate.has_value());
+    EXPECT_EQ(afterUpdate.error(), common::DaemonErrorCode::kOperationInProgress);
+    ASSERT_TRUE(execute(ops::HASH_FINALIZE, finalize).has_value());
+
+    const auto afterFinalize = execute(ops::HASH_SS, singleShot);
+    ASSERT_TRUE(afterFinalize.has_value());
+    ASSERT_EQ(afterFinalize.value().size(), 1U);
+    EXPECT_EQ(std::get<std::uint64_t>(afterFinalize.value()[0]), 32U);
+    EXPECT_EQ(singleShotOutput, streamOutput);
 }
 
 TEST_F(ProviderHashTest, RejectsMalformedRequestsBeforeProviderExecutionAndPreservesStreamState)

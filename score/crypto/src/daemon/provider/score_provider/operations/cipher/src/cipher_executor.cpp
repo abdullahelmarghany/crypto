@@ -86,15 +86,11 @@ Expected<ResponseParameters, DaemonErrorCode> CipherExecutor::Execute(ScoreCiphe
 
     if (operationId.operationAction == ops::CIPHER_SS)
     {
-        if (handler_ref.GetOperationState() == StreamOperationState::STREAM_ACTIVE)
+        if (handler_ref.GetOperationState() != StreamOperationState::IDLE)
         {
             return make_unexpected(DaemonErrorCode::kOperationInProgress);
         }
-        auto result = ExecuteSingleShot(handler_ref, request);
-        // Single-shot always ends the stream, successfully or not, so the context
-        // is left ready for the next call rather than stuck mid-stream.
-        handler_ref.SetOperationState(StreamOperationState::IDLE);
-        return result;
+        return ExecuteSingleShot(handler_ref, request);
     }
 
     // Streaming operations: validate the state machine transition first.

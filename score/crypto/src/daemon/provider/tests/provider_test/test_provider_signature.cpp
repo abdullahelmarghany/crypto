@@ -371,6 +371,61 @@ TEST_P(ProviderSignatureTest, SignAndVerifyStreaming)
     EXPECT_TRUE(std::get<bool>(verify_response.at(0))) << test_case.name;
 }
 
+TEST_P(ProviderSignatureTest, SingleShotIsRejectedWhileAStreamIsOpen)
+{
+    const auto& test_case = GetParam();
+    if (!test_case.supported)
+    {
+        GTEST_SKIP() << "Unsupported signature configuration";
+    }
+    if (test_case.key_algorithm == "Ed25519")
+    {
+        GTEST_SKIP() << "Ed25519 does not support streaming signatures";
+    }
+    const auto& key = *keys_.at(test_case.key_algorithm);
+    auto sign = CreateHandler("SIGN", test_case);
+    auto verify = CreateHandler("VERIFY", test_case);
+    ASSERT_NE(sign, nullptr);
+    ASSERT_NE(verify, nullptr);
+    const auto params = InitParams(test_case, key);
+    ASSERT_TRUE(sign->InitializeContext(params).has_value());
+    ASSERT_TRUE(verify->InitializeContext(params).has_value());
+
+    const auto input = score::cpp::span<const std::uint8_t>{test_case.input.data(), test_case.input.size()};
+    std::vector<std::uint8_t> scratch(test_case.signature_size);
+    const auto expectInProgress = [&](common::Handler& handler, common::OperationIdentifier operation, auto second) {
+        common::RequestParameters request{input, second};
+        const auto result = handler.Execute(operation, request);
+        ASSERT_FALSE(result.has_value()) << test_case.name;
+        EXPECT_EQ(result.error(), common::DaemonErrorCode::kOperationInProgress) << test_case.name;
+    };
+    const common::OperationIdentifier signSingleShot{common::actors::OP_ACTOR_SIGN_HANDLER, sign_ops::SIGN_SS};
+    const auto signOutput = score::cpp::span<std::uint8_t>{scratch.data(), scratch.size()};
+
+    ASSERT_TRUE(Execute(*sign, common::actors::OP_ACTOR_SIGN_HANDLER, sign_ops::SIGN_INIT).empty());
+    expectInProgress(*sign, signSingleShot, signOutput);
+    EXPECT_TRUE(Execute(*sign, common::actors::OP_ACTOR_SIGN_HANDLER, sign_ops::SIGN_UPDATE, {input}).empty());
+    expectInProgress(*sign, signSingleShot, signOutput);
+
+    std::vector<std::uint8_t> signature(test_case.signature_size);
+    auto sign_response = Execute(*sign,
+                                 common::actors::OP_ACTOR_SIGN_HANDLER,
+                                 sign_ops::SIGN_FINALIZE,
+                                 {score::cpp::span<std::uint8_t>{signature.data(), signature.size()}});
+    ASSERT_EQ(std::get<std::uint64_t>(sign_response.at(0)), test_case.signature_size);
+
+    const common::OperationIdentifier verifySingleShot{common::actors::OP_ACTOR_VERIFY_HANDLER, verify_ops::VERIFY_SS};
+    const auto signatureView = score::cpp::span<const std::uint8_t>{signature.data(), signature.size()};
+    ASSERT_TRUE(Execute(*verify, common::actors::OP_ACTOR_VERIFY_HANDLER, verify_ops::VERIFY_INIT).empty());
+    expectInProgress(*verify, verifySingleShot, signatureView);
+    EXPECT_TRUE(Execute(*verify, common::actors::OP_ACTOR_VERIFY_HANDLER, verify_ops::VERIFY_UPDATE, {input}).empty());
+    expectInProgress(*verify, verifySingleShot, signatureView);
+
+    auto verify_response =
+        Execute(*verify, common::actors::OP_ACTOR_VERIFY_HANDLER, verify_ops::VERIFY_FINALIZE, {signatureView});
+    EXPECT_TRUE(std::get<bool>(verify_response.at(0))) << "The rejected single-shot must leave the stream intact";
+}
+
 TEST_P(ProviderSignatureTest, RejectsTamperedSignatureStreaming)
 {
     const auto& test_case = GetParam();

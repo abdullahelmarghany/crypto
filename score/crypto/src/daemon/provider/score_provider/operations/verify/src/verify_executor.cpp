@@ -65,15 +65,11 @@ Expected<ResponseParameters, DaemonErrorCode> VerifyExecutor::Execute(ScoreVerif
 
     if (action == verify_ops::VERIFY_SS)
     {
-        if (handler_ref.GetOperationState() == StreamOperationState::STREAM_ACTIVE)
+        if (handler_ref.GetOperationState() != StreamOperationState::IDLE)
         {
             return make_unexpected(DaemonErrorCode::kOperationInProgress);
         }
-        auto result = ExecuteSingleShot(handler_ref, request);
-        // A single-shot always ends the stream, so the context is left reusable
-        // even when the operation failed part-way through.
-        handler_ref.SetOperationState(StreamOperationState::IDLE);
-        return result;
+        return ExecuteSingleShot(handler_ref, request);
     }
 
     return ExecuteStreaming(handler_ref, action, request);

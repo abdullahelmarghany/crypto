@@ -50,8 +50,8 @@ class Pkcs11Provider;
 /// CKA_SIGN=false / CKA_VERIFY=true on the verify path.
 ///
 /// Key binding is handled inside InitializeContext(): the daemon opaque_id is resolved
-/// to CK_OBJECT_HANDLE via Pkcs11KeyStore; C_SignInit / C_VerifyInit are deferred to the
-/// executor and called lazily before the first data operation.
+/// to CK_OBJECT_HANDLE via Pkcs11KeyStore.
+/// The executor calls C_SignInit / C_VerifyInit on MAC_INIT.
 ///
 /// Each instance owns a dedicated PKCS#11 session (ReadOnly/User tier) acquired
 /// at construction via the provider's session pool.  The session is returned on
@@ -119,7 +119,10 @@ class Pkcs11MacHandler final : public score::crypto::daemon::common::Handler
     ResolvedKey m_resolved_key;
     AlgorithmDescriptor m_algorithm;
     common::StreamOperationState m_state{common::StreamOperationState::IDLE};
-    score::crypto::daemon::common::InitializationParams m_init_params;  ///< saved for Reset()
+    /// Bound key, valid for the life of the context, and nullptr when no key is bound.
+    /// Only this pointer and the provider id are kept, because CTX_CREATE buffer entries dangle after the request.
+    const score::crypto::daemon::key_management::IKeyHandler* m_bound_key{nullptr};
+    common::ProviderId m_provider_id{common::kInvalidProviderId};
 
     static constexpr std::string_view LOG_PREFIX = "[PKCS11_MAC_HANDLER]";
 };

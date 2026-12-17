@@ -61,6 +61,12 @@ class MacExecutor
         ScoreMacHandler& handler,
         common::RequestParameters& request);
 
+    /// @brief MAC_SS in verify mode: data in request[0], which may be empty, and the expected tag in request[1].
+    /// @return A bool verdict, kInvalidArgument for a tag of another size than the MAC.
+    [[nodiscard]] Expected<common::ResponseParameters, common::DaemonErrorCode> ExecuteVerifySingleShot(
+        ScoreMacHandler& handler,
+        common::RequestParameters& request);
+
     [[nodiscard]] Expected<common::ResponseParameters, common::DaemonErrorCode> GetMacSize(
         const ScoreMacHandler& handler,
         common::RequestParameters& request);

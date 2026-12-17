@@ -159,3 +159,37 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+cc_test(
+    name = "pkcs11_hash_executor_test",
+    srcs = ["operations/hash/pkcs11_hash_executor_test.cpp"],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:pkcs11_backend_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":provider_pkcs11_library",
+        "//score/crypto/src/backend:active_pkcs11_backend",
+        "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/provider/handler:hash_handler_operations",
+        "//score/crypto/tests/pkcs11:pkcs11_digest_stub",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "pkcs11_mac_executor_test",
+    srcs = ["operations/mac/pkcs11_mac_executor_test.cpp"],
+    target_compatible_with = select({
+        "//score/crypto/src/backend:pkcs11_backend_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":provider_pkcs11_library",
+        "//score/crypto/src/backend:active_pkcs11_backend",
+        "//score/crypto/src/daemon/common",
+        "//score/crypto/src/daemon/provider/handler:mac_handler_operations",
+        "//score/crypto/types:common_types",
+        "@googletest//:gtest_main",
+    ],
+)

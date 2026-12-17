@@ -23,24 +23,34 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "score/crypto/src/daemon/common/actors.hpp"
 #include "score/crypto/src/daemon/common/algorithm_catalog.hpp"
+#include "score/crypto/src/daemon/common/context/context_mode.hpp"
+#include "score/crypto/src/daemon/common/context/handler_init_params.hpp"
 #include "score/crypto/src/daemon/common/types.hpp"
+#include "score/crypto/src/daemon/key_management/interfaces/i_key_factory.hpp"
+#include "score/crypto/src/daemon/key_management/interfaces/i_key_handler.hpp"
 #include "score/crypto/src/daemon/key_management/interfaces/key_management_operations.hpp"
+#include "score/crypto/src/daemon/key_management/interfaces/key_types.hpp"
 #include "score/crypto/src/daemon/mediator/mediator_operations.hpp"
 #include "score/crypto/src/daemon/provider/handler/operations/hash_handler_operations.hpp"
+#include "score/crypto/src/daemon/provider/handler/operations/mac_handler_operations.hpp"
 #include "score/crypto/src/daemon/provider/i_provider.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/operations/hash/pkcs11_hash_executor.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/operations/hash/pkcs11_hash_handler.hpp"
+#include "score/crypto/src/daemon/provider/pkcs11/operations/mac/pkcs11_mac_executor.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/pkcs11_module.hpp"
 #include "score/crypto/src/daemon/provider/pkcs11/pkcs11_provider.hpp"
 #include "score/crypto/src/daemon/provider/provider_capability_query.hpp"
+#include "score/crypto/tests/pkcs11/pkcs11_digest_stub.hpp"
 #include "score/crypto/tests/pkcs11/pkcs11_test_env_setup.hpp"
 #include "score/tests/utility/test_utility.hpp"
 
@@ -48,10 +58,15 @@ namespace common = score::crypto::daemon::common;
 namespace provider = score::crypto::daemon::provider;
 namespace pkcs11 = score::crypto::daemon::provider::pkcs11;
 namespace handler = score::crypto::daemon::provider::handler;
+namespace key_management = score::crypto::daemon::key_management;
 namespace ops = score::crypto::daemon::provider::handler::hash_handler_operations;
+namespace mac_ops = score::crypto::daemon::provider::handler::mac_handler_operations;
 
 namespace
 {
+
+using score::crypto::tests::pkcs11::ConfigureDigestFinalStub;
+using score::crypto::tests::pkcs11::DigestFinalStub;
 
 /// Catalog row of @p name; the daemon resolves names before a provider sees them.
 score::crypto::AlgorithmDescriptor Row(std::string_view name)
@@ -116,376 +131,6 @@ struct HashVector
     const char* input_path;
     const char* digest_path;
 };
-
-struct DigestFinalStubState
-{
-    std::vector<CK_RV> results{};
-    std::size_t call_count{0U};
-};
-
-struct DigestUpdateStubState
-{
-    CK_RV result{CKR_OK};
-    std::size_t call_count{0U};
-};
-
-struct DigestStubState
-{
-    CK_RV init_result{CKR_OK};
-    CK_RV digest_result{CKR_OK};
-    std::size_t init_call_count{0U};
-    std::size_t digest_call_count{0U};
-};
-
-DigestFinalStubState& GetDigestFinalStubState()
-{
-    static DigestFinalStubState state{};
-    return state;
-}
-
-DigestUpdateStubState& GetDigestUpdateStubState()
-{
-    static DigestUpdateStubState state{};
-    return state;
-}
-
-DigestStubState& GetDigestStubState()
-{
-    static DigestStubState state{};
-    return state;
-}
-
-void ConfigureDigestFinalStub(std::initializer_list<CK_RV> results)
-{
-    auto& state = GetDigestFinalStubState();
-    state.results.assign(results);
-    state.call_count = 0U;
-}
-
-void ConfigureDigestUpdateStub(const CK_RV result)
-{
-    auto& state = GetDigestUpdateStubState();
-    state.result = result;
-    state.call_count = 0U;
-}
-
-void ConfigureDigestStub(const CK_RV initResult, const CK_RV digestResult = CKR_OK)
-{
-    auto& state = GetDigestStubState();
-    state.init_result = initResult;
-    state.digest_result = digestResult;
-    state.init_call_count = 0U;
-    state.digest_call_count = 0U;
-}
-
-CK_DEFINE_FUNCTION(CK_RV, DigestFinalStub)
-(CK_SESSION_HANDLE /*session*/, CK_BYTE_PTR /*digest*/, CK_ULONG_PTR /*digest_length*/)
-{
-    auto& state = GetDigestFinalStubState();
-    if (state.call_count >= state.results.size())
-    {
-        return CKR_GENERAL_ERROR;
-    }
-    return state.results[state.call_count++];
-}
-
-CK_DEFINE_FUNCTION(CK_RV, DigestUpdateStub)
-(CK_SESSION_HANDLE /*session*/, CK_BYTE_PTR /*data*/, CK_ULONG /*data_length*/)
-{
-    auto& state = GetDigestUpdateStubState();
-    ++state.call_count;
-    return state.result;
-}
-
-CK_DEFINE_FUNCTION(CK_RV, DigestInitStub)
-(CK_SESSION_HANDLE /*session*/, CK_MECHANISM_PTR /*mechanism*/)
-{
-    auto& state = GetDigestStubState();
-    ++state.init_call_count;
-    return state.init_result;
-}
-
-CK_DEFINE_FUNCTION(CK_RV, DigestStub)
-(CK_SESSION_HANDLE /*session*/,
- CK_BYTE_PTR /*data*/,
- CK_ULONG /*data_length*/,
- CK_BYTE_PTR /*digest*/,
- CK_ULONG_PTR /*digest_length*/)
-{
-    auto& state = GetDigestStubState();
-    ++state.digest_call_count;
-    return state.digest_result;
-}
-
-pkcs11::Pkcs11HashExecutor MakeStubbedHashExecutor(CK_FUNCTION_LIST& functionList)
-{
-    functionList.C_DigestInit = &DigestInitStub;
-    functionList.C_Digest = &DigestStub;
-    functionList.C_DigestFinal = &DigestFinalStub;
-    functionList.C_DigestUpdate = &DigestUpdateStub;
-    return pkcs11::Pkcs11HashExecutor{functionList};
-}
-
-pkcs11::Pkcs11HashExecutionContext MakeHashExecutionContext()
-{
-    pkcs11::Pkcs11HashExecutionContext context{};
-    context.session = 1U;
-    context.mechanism.mechanism = CKM_SHA256;
-    context.digest_size = 32U;
-    return context;
-}
-
-TEST(Pkcs11HashExecutorErrorTest, AbortNormalizesNoActiveOperationAndPropagatesProviderFailure)
-{
-    CK_FUNCTION_LIST functionList{};
-    auto executor = MakeStubbedHashExecutor(functionList);
-
-    ConfigureDigestFinalStub({CKR_OPERATION_NOT_INITIALIZED});
-    EXPECT_TRUE(executor.Abort(1U).has_value());
-
-    ConfigureDigestFinalStub({CKR_DEVICE_ERROR});
-    const auto failedAbort = executor.Abort(1U);
-    ASSERT_FALSE(failedAbort.has_value());
-    EXPECT_EQ(failedAbort.error(), common::DaemonErrorCode::kAlgorithmExecutionFailed);
-}
-
-TEST(Pkcs11HashExecutorErrorTest, InitializationFailureKeepsStreamIdle)
-{
-    CK_FUNCTION_LIST functionList{};
-    auto executor = MakeStubbedHashExecutor(functionList);
-    auto context = MakeHashExecutionContext();
-    common::RequestParameters request{};
-    auto nextState = common::StreamOperationState::IDLE;
-
-    ConfigureDigestStub(CKR_DEVICE_ERROR);
-    const auto result =
-        executor.Execute(context, ops::HASH_INIT, request, common::StreamOperationState::IDLE, nextState);
-
-    ASSERT_FALSE(result.has_value());
-    EXPECT_EQ(result.error(), common::DaemonErrorCode::kAlgorithmExecutionFailed);
-    EXPECT_EQ(nextState, common::StreamOperationState::IDLE);
-    EXPECT_EQ(GetDigestStubState().init_call_count, 1U);
-}
-
-TEST(Pkcs11HashExecutorErrorTest, ReinitializationAbortsThePreviousStream)
-{
-    CK_FUNCTION_LIST functionList{};
-    auto executor = MakeStubbedHashExecutor(functionList);
-    auto context = MakeHashExecutionContext();
-    common::RequestParameters request{};
-    auto nextState = common::StreamOperationState::IDLE;
-
-    ConfigureDigestStub(CKR_OK);
-    ConfigureDigestFinalStub({CKR_OK});
-    const auto restarted =
-        executor.Execute(context, ops::HASH_INIT, request, common::StreamOperationState::STREAM_ACTIVE, nextState);
-
-    EXPECT_TRUE(restarted.has_value());
-    EXPECT_EQ(nextState, common::StreamOperationState::STREAM_INITIALIZED);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 1U);
-    EXPECT_EQ(GetDigestStubState().init_call_count, 1U);
-
-    ConfigureDigestStub(CKR_OK);
-    ConfigureDigestFinalStub({CKR_DEVICE_ERROR});
-    const auto cleanupFailure =
-        executor.Execute(context, ops::HASH_INIT, request, common::StreamOperationState::STREAM_ACTIVE, nextState);
-
-    ASSERT_FALSE(cleanupFailure.has_value());
-    EXPECT_EQ(cleanupFailure.error(), common::DaemonErrorCode::kAlgorithmExecutionFailed);
-    EXPECT_EQ(nextState, common::StreamOperationState::STREAM_ACTIVE);
-    EXPECT_EQ(GetDigestStubState().init_call_count, 0U);
-}
-
-TEST(Pkcs11HashExecutorErrorTest, SingleShotFailureRestoresIdleTokenState)
-{
-    CK_FUNCTION_LIST functionList{};
-    auto executor = MakeStubbedHashExecutor(functionList);
-    auto context = MakeHashExecutionContext();
-    const std::array<std::uint8_t, 1U> input{0x42U};
-    std::array<std::uint8_t, 32U> output{};
-    common::RequestParameters request{
-        score::cpp::span<const std::uint8_t>{input.data(), input.size()},
-        score::cpp::span<std::uint8_t>{output.data(), output.size()},
-    };
-    auto nextState = common::StreamOperationState::IDLE;
-
-    ConfigureDigestStub(CKR_OK, CKR_BUFFER_TOO_SMALL);
-    ConfigureDigestFinalStub({CKR_OPERATION_NOT_INITIALIZED, CKR_OK});
-    const auto recoveredFailure =
-        executor.Execute(context, ops::HASH_SS, request, common::StreamOperationState::IDLE, nextState);
-
-    ASSERT_FALSE(recoveredFailure.has_value());
-    EXPECT_EQ(recoveredFailure.error(), common::DaemonErrorCode::kInsufficientBufferSize);
-    EXPECT_EQ(nextState, common::StreamOperationState::IDLE);
-    EXPECT_EQ(GetDigestStubState().init_call_count, 1U);
-    EXPECT_EQ(GetDigestStubState().digest_call_count, 1U);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 2U);
-
-    ConfigureDigestStub(CKR_OK, CKR_BUFFER_TOO_SMALL);
-    ConfigureDigestFinalStub({CKR_OPERATION_NOT_INITIALIZED, CKR_DEVICE_ERROR});
-    const auto cleanupFailure =
-        executor.Execute(context, ops::HASH_SS, request, common::StreamOperationState::IDLE, nextState);
-
-    ASSERT_FALSE(cleanupFailure.has_value());
-    EXPECT_EQ(cleanupFailure.error(), common::DaemonErrorCode::kAlgorithmExecutionFailed);
-    EXPECT_EQ(nextState, common::StreamOperationState::IDLE);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 2U);
-}
-
-TEST(Pkcs11HashExecutorErrorTest, ResetOnlyTransitionsToIdleAfterSuccessfulCleanup)
-{
-    CK_FUNCTION_LIST functionList{};
-    auto executor = MakeStubbedHashExecutor(functionList);
-    auto context = MakeHashExecutionContext();
-    common::RequestParameters request{};
-    auto nextState = common::StreamOperationState::STREAM_ACTIVE;
-
-    ConfigureDigestFinalStub({CKR_DEVICE_ERROR});
-    const auto failedReset =
-        executor.Execute(context, ops::HASH_RESET, request, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    ASSERT_FALSE(failedReset.has_value());
-    EXPECT_EQ(failedReset.error(), common::DaemonErrorCode::kAlgorithmExecutionFailed);
-    EXPECT_EQ(nextState, common::StreamOperationState::STREAM_ACTIVE);
-
-    ConfigureDigestFinalStub({CKR_OK});
-    const auto successfulReset =
-        executor.Execute(context, ops::HASH_RESET, request, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    EXPECT_TRUE(successfulReset.has_value());
-    EXPECT_EQ(nextState, common::StreamOperationState::IDLE);
-}
-
-TEST(Pkcs11HashExecutorErrorTest, FinalizePreservesOnlyRetryableOperationState)
-{
-    CK_FUNCTION_LIST functionList{};
-    auto executor = MakeStubbedHashExecutor(functionList);
-    auto context = MakeHashExecutionContext();
-    std::vector<std::uint8_t> output(32U, 0U);
-    common::RequestParameters request{score::cpp::span<std::uint8_t>{output.data(), output.size()}};
-    auto nextState = common::StreamOperationState::IDLE;
-
-    ConfigureDigestFinalStub({CKR_BUFFER_TOO_SMALL});
-    const auto retryableFailure =
-        executor.Execute(context, ops::HASH_FINALIZE, request, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    ASSERT_FALSE(retryableFailure.has_value());
-    EXPECT_EQ(retryableFailure.error(), common::DaemonErrorCode::kInsufficientBufferSize);
-    EXPECT_EQ(nextState, common::StreamOperationState::STREAM_ACTIVE);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 1U);
-
-    ConfigureDigestFinalStub({CKR_DEVICE_ERROR, CKR_OK});
-    const auto recoveredFailure =
-        executor.Execute(context, ops::HASH_FINALIZE, request, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    ASSERT_FALSE(recoveredFailure.has_value());
-    EXPECT_EQ(recoveredFailure.error(), common::DaemonErrorCode::kAlgorithmExecutionFailed);
-    EXPECT_EQ(nextState, common::StreamOperationState::IDLE);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 2U);
-
-    ConfigureDigestFinalStub({CKR_ARGUMENTS_BAD, CKR_OK});
-    const auto providerArgumentFailure =
-        executor.Execute(context, ops::HASH_FINALIZE, request, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    ASSERT_FALSE(providerArgumentFailure.has_value());
-    EXPECT_EQ(providerArgumentFailure.error(), common::DaemonErrorCode::kInvalidArgument);
-    EXPECT_EQ(nextState, common::StreamOperationState::IDLE);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 2U);
-
-    ConfigureDigestFinalStub({CKR_DEVICE_ERROR, CKR_DEVICE_ERROR});
-    const auto unrecoveredFailure =
-        executor.Execute(context, ops::HASH_FINALIZE, request, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    ASSERT_FALSE(unrecoveredFailure.has_value());
-    EXPECT_EQ(unrecoveredFailure.error(), common::DaemonErrorCode::kAlgorithmExecutionFailed);
-    EXPECT_EQ(nextState, common::StreamOperationState::STREAM_ACTIVE);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 2U);
-}
-
-TEST(Pkcs11HashExecutorErrorTest, UpdatePreservesValidationFailuresAndCleansUpProviderFailures)
-{
-    CK_FUNCTION_LIST functionList{};
-    auto executor = MakeStubbedHashExecutor(functionList);
-    auto context = MakeHashExecutionContext();
-    auto nextState = common::StreamOperationState::IDLE;
-
-    ConfigureDigestUpdateStub(CKR_OK);
-    ConfigureDigestFinalStub({CKR_OK});
-    common::RequestParameters invalidRequest{std::uint64_t{1U}};
-    const auto validationFailure = executor.Execute(
-        context, ops::HASH_UPDATE, invalidRequest, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    ASSERT_FALSE(validationFailure.has_value());
-    EXPECT_EQ(validationFailure.error(), common::DaemonErrorCode::kInvalidDataType);
-    EXPECT_EQ(nextState, common::StreamOperationState::STREAM_ACTIVE);
-    EXPECT_EQ(GetDigestUpdateStubState().call_count, 0U);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 0U);
-
-    ConfigureDigestUpdateStub(CKR_DEVICE_ERROR);
-    ConfigureDigestFinalStub({CKR_OK});
-    const std::vector<std::uint8_t> input{0x01U};
-    common::RequestParameters validRequest{score::cpp::span<const std::uint8_t>{input.data(), input.size()}};
-    const auto providerFailure = executor.Execute(
-        context, ops::HASH_UPDATE, validRequest, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    ASSERT_FALSE(providerFailure.has_value());
-    EXPECT_EQ(providerFailure.error(), common::DaemonErrorCode::kAlgorithmExecutionFailed);
-    EXPECT_EQ(nextState, common::StreamOperationState::IDLE);
-    EXPECT_EQ(GetDigestUpdateStubState().call_count, 1U);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 1U);
-
-    ConfigureDigestUpdateStub(CKR_ARGUMENTS_BAD);
-    ConfigureDigestFinalStub({CKR_OK});
-    const auto providerArgumentFailure = executor.Execute(
-        context, ops::HASH_UPDATE, validRequest, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    ASSERT_FALSE(providerArgumentFailure.has_value());
-    EXPECT_EQ(providerArgumentFailure.error(), common::DaemonErrorCode::kInvalidArgument);
-    EXPECT_EQ(nextState, common::StreamOperationState::IDLE);
-    EXPECT_EQ(GetDigestUpdateStubState().call_count, 1U);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 1U);
-}
-
-TEST(Pkcs11HashExecutorErrorTest, RejectsUnexpectedHashParametersBeforeCallingToken)
-{
-    CK_FUNCTION_LIST functionList{};
-    auto executor = MakeStubbedHashExecutor(functionList);
-    auto context = MakeHashExecutionContext();
-    auto nextState = common::StreamOperationState::IDLE;
-
-    ConfigureDigestStub(CKR_OK);
-    common::RequestParameters invalidInit{std::uint64_t{1U}};
-    const auto initResult =
-        executor.Execute(context, ops::HASH_INIT, invalidInit, common::StreamOperationState::IDLE, nextState);
-    ASSERT_FALSE(initResult.has_value());
-    EXPECT_EQ(initResult.error(), common::DaemonErrorCode::kInvalidArgument);
-    EXPECT_EQ(GetDigestStubState().init_call_count, 0U);
-
-    const std::array<std::uint8_t, 1U> input{0x42U};
-    std::array<std::uint8_t, 32U> output{};
-    common::RequestParameters invalidSingleShot{
-        score::cpp::span<const std::uint8_t>{input.data(), input.size()},
-        score::cpp::span<std::uint8_t>{output.data(), output.size()},
-        std::uint64_t{1U},
-    };
-    const auto singleShotResult =
-        executor.Execute(context, ops::HASH_SS, invalidSingleShot, common::StreamOperationState::IDLE, nextState);
-    ASSERT_FALSE(singleShotResult.has_value());
-    EXPECT_EQ(singleShotResult.error(), common::DaemonErrorCode::kInvalidArgument);
-    EXPECT_EQ(GetDigestStubState().init_call_count, 0U);
-
-    common::RequestParameters invalidReset{std::uint64_t{1U}};
-    ConfigureDigestFinalStub({CKR_OK});
-    const auto resetResult = executor.Execute(
-        context, ops::HASH_RESET, invalidReset, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    ASSERT_FALSE(resetResult.has_value());
-    EXPECT_EQ(resetResult.error(), common::DaemonErrorCode::kInvalidArgument);
-    EXPECT_EQ(nextState, common::StreamOperationState::STREAM_ACTIVE);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 0U);
-
-    common::RequestParameters invalidFinalize{
-        score::cpp::span<std::uint8_t>{output.data(), output.size()},
-        std::uint64_t{1U},
-    };
-    ConfigureDigestFinalStub({CKR_OK});
-    const auto finalizeResult = executor.Execute(
-        context, ops::HASH_FINALIZE, invalidFinalize, common::StreamOperationState::STREAM_ACTIVE, nextState);
-    ASSERT_FALSE(finalizeResult.has_value());
-    EXPECT_EQ(finalizeResult.error(), common::DaemonErrorCode::kInvalidArgument);
-    EXPECT_EQ(nextState, common::StreamOperationState::STREAM_ACTIVE);
-    EXPECT_EQ(GetDigestFinalStubState().call_count, 0U);
-}
 
 /// @brief Test fixture that initialises a PKCS#11 token before each test.
 ///
@@ -1146,6 +791,280 @@ TEST_F(Pkcs11ProviderHashTest, TrueConcurrentStreamingOnSeparateSessions)
     // Destroying handlerA and handlerB releases sessions back to pool.
     handlerA.reset();
     handlerB.reset();
+}
+
+class Pkcs11ProviderMacTest : public Pkcs11ProviderHashTest
+{
+  protected:
+    using ExecuteResult = score::crypto::Expected<common::ResponseParameters, common::DaemonErrorCode>;
+
+    void SetUp() override
+    {
+        Pkcs11ProviderHashTest::SetUp();
+        // A missing vector file reads as empty, and the tests index into the tags.
+        ASSERT_EQ(ReadMacVector("key_aes_256.key").size(), 32U);
+        ASSERT_FALSE(data_.empty());
+        ASSERT_EQ(dataTag_.size(), 32U);
+        ASSERT_EQ(emptyTag_.size(), 32U);
+    }
+
+    key_management::IKeyHandler::Sptr ImportHmacKey(score::crypto::KeyOperationPermission permissions)
+    {
+        auto keyFactory = provider_->GetKeyFactory();
+        EXPECT_NE(keyFactory, nullptr);
+        static const std::vector<std::uint8_t> kKey = ReadMacVector("key_aes_256.key");
+        EXPECT_FALSE(kKey.empty());
+        key_management::KeyImportRequest request{};
+        request.key_data = kKey.data();
+        request.key_data_size = kKey.size();
+        request.algorithm = Row("HMAC-SHA256");
+        request.permissions = permissions;
+        auto imported = keyFactory->ImportKey(request);
+        EXPECT_TRUE(imported.has_value());
+        return imported.has_value() ? std::move(imported.value()) : nullptr;
+    }
+
+    /// Reads @p name from the shared MAC test vectors, which score/tests/test_vectors/mac/reference.md describes.
+    static std::vector<std::uint8_t> ReadMacVector(const char* name)
+    {
+        return tests::utility::read_bin(std::string{"score/tests/test_vectors/mac/"} + name);
+    }
+
+    common::Handler::Sptr CreateBoundMacHandler(
+        const key_management::IKeyHandler& key,
+        score::crypto::OperationMode mode = score::crypto::OperationMode::kGenerate)
+    {
+        auto created = provider_->GetCryptoHandlerFactory()->CreateHandler("MAC", Row("HMAC-SHA256"));
+        EXPECT_TRUE(created.has_value());
+        if (!created.has_value())
+        {
+            return nullptr;
+        }
+        common::InitializationParams params{};
+        params.provider_id = provider_->GetProviderId();
+        params.bound_key_handler = &key;
+        // The CTX_CREATE ContextMode byte sits at common::kContextModeParamIndex.
+        params.context_creation_params.assign(common::kContextModeParamIndex, std::uint64_t{0U});
+        params.context_creation_params.push_back(static_cast<std::uint8_t>(common::ToContextMode(mode)));
+        EXPECT_TRUE(created.value()->InitializeContext(params).has_value());
+        return created.value();
+    }
+
+    static ExecuteResult Execute(common::Handler& mac,
+                                 common::OperationAction action,
+                                 common::RequestParameters request = {})
+    {
+        return mac.Execute({common::actors::OP_ACTOR_MAC_HANDLER, action}, request);
+    }
+
+    /// "Hello, World!"
+    const std::vector<std::uint8_t> data_ = ReadMacVector("input_hello_world.bin");
+    /// HMAC-SHA256 of data_ under the vector key.
+    const std::vector<std::uint8_t> dataTag_ = ReadMacVector("hmac_sha256_hello_world.bin");
+    /// HMAC-SHA256 of the empty message under the vector key.
+    const std::vector<std::uint8_t> emptyTag_ = ReadMacVector("hmac_sha256_empty.bin");
+
+    score::cpp::span<const std::uint8_t> Data() const
+    {
+        return score::cpp::span<const std::uint8_t>{data_.data(), data_.size()};
+    }
+};
+
+TEST_F(Pkcs11ProviderMacTest, SingleShotProducesTheKnownTagsIncludingTheEmptyMessage)
+{
+    auto key = ImportHmacKey(score::crypto::KeyOperationPermission::kMac);
+    ASSERT_NE(key, nullptr);
+    auto mac = CreateBoundMacHandler(*key);
+    ASSERT_NE(mac, nullptr);
+
+    std::vector<std::uint8_t> tag(32U);
+    const auto overData =
+        Execute(*mac, mac_ops::MAC_SS, {Data(), score::cpp::span<std::uint8_t>{tag.data(), tag.size()}});
+    ASSERT_TRUE(overData.has_value());
+    EXPECT_EQ(tag, dataTag_);
+
+    std::vector<std::uint8_t> emptyTag(32U);
+    const auto overEmpty = Execute(
+        *mac,
+        mac_ops::MAC_SS,
+        {score::cpp::span<const std::uint8_t>{}, score::cpp::span<std::uint8_t>{emptyTag.data(), emptyTag.size()}});
+    ASSERT_TRUE(overEmpty.has_value()) << "The MAC of an empty message is defined";
+    EXPECT_EQ(emptyTag, emptyTag_);
+
+    mac.reset();
+    static_cast<void>(key->Release());
+}
+
+TEST_F(Pkcs11ProviderMacTest, VerifyModeChecksTagsInTheToken)
+{
+    auto key = ImportHmacKey(score::crypto::KeyOperationPermission::kVerify);
+    ASSERT_NE(key, nullptr);
+    auto mac = CreateBoundMacHandler(*key, score::crypto::OperationMode::kVerify);
+    ASSERT_NE(mac, nullptr);
+
+    const auto verdictOf = [](const ExecuteResult& result) -> std::optional<bool> {
+        if (!result.has_value() || result.value().size() != 1U)
+        {
+            return std::nullopt;
+        }
+        const auto* matches = std::get_if<bool>(&result.value().front());
+        return (matches == nullptr) ? std::nullopt : std::optional<bool>{*matches};
+    };
+    const auto tagSpan = [](const std::vector<std::uint8_t>& tag) {
+        return score::cpp::span<const std::uint8_t>{tag.data(), tag.size()};
+    };
+
+    EXPECT_EQ(verdictOf(Execute(*mac, mac_ops::MAC_SS, {Data(), tagSpan(dataTag_)})), std::optional<bool>{true});
+    EXPECT_EQ(verdictOf(Execute(*mac, mac_ops::MAC_SS, {score::cpp::span<const std::uint8_t>{}, tagSpan(emptyTag_)})),
+              std::optional<bool>{true});
+    auto tampered = dataTag_;
+    tampered[0U] ^= 0x01U;
+    EXPECT_EQ(verdictOf(Execute(*mac, mac_ops::MAC_SS, {Data(), tagSpan(tampered)})), std::optional<bool>{false});
+
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_INIT).has_value());
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_UPDATE, {Data()}).has_value());
+    EXPECT_EQ(verdictOf(Execute(*mac, mac_ops::MAC_VERIFY, {tagSpan(dataTag_)})), std::optional<bool>{true});
+
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_INIT).has_value());
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_UPDATE, {Data()}).has_value());
+    EXPECT_EQ(verdictOf(Execute(*mac, mac_ops::MAC_VERIFY, {tagSpan(tampered)})), std::optional<bool>{false});
+    EXPECT_EQ(verdictOf(Execute(*mac, mac_ops::MAC_SS, {Data(), tagSpan(dataTag_)})), std::optional<bool>{true})
+        << "A mismatch ends the stream";
+
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_INIT).has_value());
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_UPDATE, {Data()}).has_value());
+    std::array<std::uint8_t, 32U> notWritten{};
+    const auto finalize =
+        Execute(*mac, mac_ops::MAC_FINALIZE, {score::cpp::span<std::uint8_t>{notWritten.data(), notWritten.size()}});
+    ASSERT_FALSE(finalize.has_value());
+    EXPECT_EQ(finalize.error(), common::DaemonErrorCode::kInvalidOperation);
+    EXPECT_EQ(notWritten, (std::array<std::uint8_t, 32U>{})) << "A verify-mode context writes no tag";
+
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_RESET).has_value());
+    EXPECT_EQ(verdictOf(Execute(*mac, mac_ops::MAC_SS, {Data(), tagSpan(dataTag_)})), std::optional<bool>{true})
+        << "MAC_RESET keeps the key and the verify mode";
+
+    mac.reset();
+    static_cast<void>(key->Release());
+}
+
+TEST_F(Pkcs11ProviderMacTest, WithoutBoundKeyIsRejectedAndResetDoesNotBindOne)
+{
+    auto created = provider_->GetCryptoHandlerFactory()->CreateHandler("MAC", Row("HMAC-SHA256"));
+    ASSERT_TRUE(created.has_value());
+    auto mac = created.value();
+    common::InitializationParams params{};
+    params.provider_id = provider_->GetProviderId();
+    ASSERT_TRUE(mac->InitializeContext(params).has_value());
+
+    std::array<std::uint8_t, 32U> tag{};
+    const common::RequestParameters singleShot{Data(), score::cpp::span<std::uint8_t>{tag.data(), tag.size()}};
+    const auto beforeReset = Execute(*mac, mac_ops::MAC_SS, singleShot);
+    ASSERT_FALSE(beforeReset.has_value());
+    EXPECT_EQ(beforeReset.error(), common::DaemonErrorCode::kKeySlotEmpty);
+    const auto init = Execute(*mac, mac_ops::MAC_INIT);
+    ASSERT_FALSE(init.has_value());
+    EXPECT_EQ(init.error(), common::DaemonErrorCode::kKeySlotEmpty);
+
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_RESET).has_value());
+    const auto afterReset = Execute(*mac, mac_ops::MAC_SS, singleShot);
+    ASSERT_FALSE(afterReset.has_value());
+    EXPECT_EQ(afterReset.error(), common::DaemonErrorCode::kKeySlotEmpty);
+}
+
+TEST_F(Pkcs11ProviderMacTest, SingleShotRunsOnlyWhileNoStreamIsOpen)
+{
+    auto key = ImportHmacKey(score::crypto::KeyOperationPermission::kMac);
+    ASSERT_NE(key, nullptr);
+    auto mac = CreateBoundMacHandler(*key);
+    ASSERT_NE(mac, nullptr);
+
+    std::array<std::uint8_t, 32U> singleShotTag{};
+    const auto singleShot = Execute(
+        *mac, mac_ops::MAC_SS, {Data(), score::cpp::span<std::uint8_t>{singleShotTag.data(), singleShotTag.size()}});
+    ASSERT_TRUE(singleShot.has_value()) << "A new context is IDLE";
+
+    const auto updateWithoutInit = Execute(*mac, mac_ops::MAC_UPDATE, {Data()});
+    ASSERT_FALSE(updateWithoutInit.has_value());
+    EXPECT_EQ(updateWithoutInit.error(), common::DaemonErrorCode::kInvalidStreamOperation);
+
+    std::array<std::uint8_t, 32U> scratch{};
+    const common::RequestParameters rejectedSingleShot{Data(),
+                                                       score::cpp::span<std::uint8_t>{scratch.data(), scratch.size()}};
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_INIT).has_value());
+    const auto afterInit = Execute(*mac, mac_ops::MAC_SS, rejectedSingleShot);
+    ASSERT_FALSE(afterInit.has_value());
+    EXPECT_EQ(afterInit.error(), common::DaemonErrorCode::kOperationInProgress);
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_UPDATE, {Data()}).has_value());
+    const auto afterUpdate = Execute(*mac, mac_ops::MAC_SS, rejectedSingleShot);
+    ASSERT_FALSE(afterUpdate.has_value());
+    EXPECT_EQ(afterUpdate.error(), common::DaemonErrorCode::kOperationInProgress);
+
+    std::array<std::uint8_t, 32U> streamTag{};
+    ASSERT_TRUE(
+        Execute(*mac, mac_ops::MAC_FINALIZE, {score::cpp::span<std::uint8_t>{streamTag.data(), streamTag.size()}})
+            .has_value());
+    EXPECT_EQ(streamTag, singleShotTag) << "The rejected single-shots left the stream intact";
+    EXPECT_EQ(std::vector<std::uint8_t>(singleShotTag.begin(), singleShotTag.end()), dataTag_);
+
+    mac.reset();
+    static_cast<void>(key->Release());
+}
+
+TEST_F(Pkcs11ProviderMacTest, ResetEndsTheStreamAndKeepsTheKey)
+{
+    auto key = ImportHmacKey(score::crypto::KeyOperationPermission::kMac);
+    ASSERT_NE(key, nullptr);
+    auto mac = CreateBoundMacHandler(*key);
+    ASSERT_NE(mac, nullptr);
+
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_INIT).has_value());
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_UPDATE, {Data()}).has_value());
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_RESET).has_value());
+
+    std::vector<std::uint8_t> singleShotTag(32U);
+    ASSERT_TRUE(Execute(*mac,
+                        mac_ops::MAC_SS,
+                        {Data(), score::cpp::span<std::uint8_t>{singleShotTag.data(), singleShotTag.size()}})
+                    .has_value())
+        << "MAC_RESET leaves the context IDLE";
+    EXPECT_EQ(singleShotTag, dataTag_);
+
+    std::vector<std::uint8_t> streamTag(32U);
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_INIT).has_value());
+    ASSERT_TRUE(Execute(*mac, mac_ops::MAC_UPDATE, {Data()}).has_value());
+    ASSERT_TRUE(
+        Execute(*mac, mac_ops::MAC_FINALIZE, {score::cpp::span<std::uint8_t>{streamTag.data(), streamTag.size()}})
+            .has_value());
+    EXPECT_EQ(streamTag, dataTag_) << "The stream after MAC_RESET carries none of the data fed before it";
+
+    mac.reset();
+    static_cast<void>(key->Release());
+}
+
+TEST_F(Pkcs11ProviderMacTest, InitReportsAKeyTheTokenRefusesAndLeavesTheContextIdle)
+{
+    auto key = ImportHmacKey(score::crypto::KeyOperationPermission::kVerify);
+    ASSERT_NE(key, nullptr);
+    auto mac = CreateBoundMacHandler(*key);
+    ASSERT_NE(mac, nullptr);
+
+    const auto init = Execute(*mac, mac_ops::MAC_INIT);
+    ASSERT_FALSE(init.has_value()) << "The key has CKA_SIGN=false, so C_SignInit refuses it";
+    EXPECT_EQ(init.error(), common::DaemonErrorCode::kAlgorithmInitializationFailed);
+
+    const auto update = Execute(*mac, mac_ops::MAC_UPDATE, {Data()});
+    ASSERT_FALSE(update.has_value());
+    EXPECT_EQ(update.error(), common::DaemonErrorCode::kInvalidStreamOperation) << "The context stays IDLE";
+
+    std::array<std::uint8_t, 32U> tag{};
+    const auto singleShot =
+        Execute(*mac, mac_ops::MAC_SS, {Data(), score::cpp::span<std::uint8_t>{tag.data(), tag.size()}});
+    ASSERT_FALSE(singleShot.has_value());
+    EXPECT_NE(singleShot.error(), common::DaemonErrorCode::kOperationInProgress);
+
+    mac.reset();
+    static_cast<void>(key->Release());
 }
 
 INSTANTIATE_TEST_SUITE_P(

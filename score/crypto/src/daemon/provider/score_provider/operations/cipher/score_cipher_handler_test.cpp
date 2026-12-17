@@ -135,5 +135,25 @@ TEST_F(ScoreCipherHandlerMaxOutputSizeTest, OverflowingInputIsRejected)
     EXPECT_EQ(size.error(), DaemonErrorCode::kInvalidArgument);
 }
 
+TEST(ScoreCipherSingleShotTest, IsRejectedWhileAStreamIsOpenAndLeavesTheStateUntouched)
+{
+    const auto descriptor = GetAlgorithmDescriptor("AES-256-CBC");
+    ASSERT_TRUE(descriptor.has_value());
+    ScoreCipherHandler handler{std::make_unique<CipherExecutor>(), descriptor.value()};
+    const std::array<std::uint8_t, 16U> input{};
+    std::array<std::uint8_t, 32U> output{};
+
+    for (const auto openState : {StreamOperationState::STREAM_INITIALIZED, StreamOperationState::STREAM_ACTIVE})
+    {
+        handler.SetOperationState(openState);
+        RequestParameters request{score::cpp::span<const std::uint8_t>{input.data(), input.size()},
+                                  score::cpp::span<std::uint8_t>{output.data(), output.size()}};
+        const auto result = handler.Execute({actors::OP_ACTOR_CIPHER_HANDLER, cipher_ops::CIPHER_SS}, request);
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), DaemonErrorCode::kOperationInProgress);
+        EXPECT_EQ(handler.GetOperationState(), openState);
+    }
+}
+
 }  // namespace
 }  // namespace score::crypto::daemon::provider::score_provider::operations::cipher

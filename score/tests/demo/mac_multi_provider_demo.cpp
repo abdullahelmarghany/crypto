@@ -31,7 +31,7 @@
 ///     `FileBackedSlotHandler::LoadKey()`, compute HMAC, and verify that the
 ///     result matches when re-computed with the same key.
 ///
-/// 4.  **Verification**: Both paths demonstrate MAC_UPDATE → MAC_FINALIZE →
+/// 4.  **Verification**: Both paths demonstrate MAC_INIT → MAC_UPDATE → MAC_FINALIZE →
 ///     VerifyMac(), exercising the full `OpenSslHmacHandler` dispatch table.
 ///     The ProviderManager test shows the same direct virtual method
 ///     pattern used by the daemon.
@@ -68,7 +68,9 @@
 #include "score/crypto/src/daemon/config/inc/config.hpp"
 
 // Common types (includes span.hpp)
+#include "score/crypto/src/daemon/common/actors.hpp"
 #include "score/crypto/src/daemon/common/types.hpp"
+#include "score/crypto/src/daemon/provider/handler/operations/mac_handler_operations.hpp"
 
 // OpenSSL provider
 #include "score/crypto/src/daemon/provider/score_provider/openssl/operations/mac/openssl_hmac_handler.hpp"
@@ -116,6 +118,35 @@ std::string hex(const uint8_t* data, std::size_t len)
 }
 
 constexpr std::string_view kTestMessage = "Score multi-provider crypto demo";
+
+namespace mac_ops = score::crypto::daemon::provider::handler::mac_handler_operations;
+
+/// Runs MAC_INIT, MAC_UPDATE and MAC_FINALIZE on @p mac, as the mediator does, and returns the tag length.
+score::crypto::Expected<common::ResponseParameters, common::DaemonErrorCode> ComputeStreamingMac(
+    common::Handler& mac,
+    score::cpp::span<const std::uint8_t> message,
+    score::cpp::span<std::uint8_t> tag)
+{
+    const auto execute = [&mac](common::OperationAction action, common::RequestParameters request) {
+        return mac.Execute({common::actors::OP_ACTOR_MAC_HANDLER, action}, request);
+    };
+    auto init = execute(mac_ops::MAC_INIT, {});
+    if (!init.has_value())
+    {
+        return init;
+    }
+    auto update = execute(mac_ops::MAC_UPDATE, {message});
+    if (!update.has_value())
+    {
+        return update;
+    }
+    return execute(mac_ops::MAC_FINALIZE, {tag});
+}
+
+std::uint64_t TagLength(const common::ResponseParameters& response)
+{
+    return std::get<std::uint64_t>(response.front());
+}
 
 }  // namespace
 
@@ -228,33 +259,19 @@ TEST_F(MacDemoTest, Demo2_EphemeralKeyMac)
     auto mac = MakeMacHandler(key_handler.get());
     std::cout << "[PASS] MAC handler bound to ephemeral key via InitializeContext\n";
 
-    // 2b.5. Initialize the MAC context with the bound key.
-    auto init_result = mac->InitMac(std::nullopt);
-    ASSERT_TRUE(init_result.has_value()) << "InitMac failed";
-
-    // 2c. Compute MAC over the test message.
+    // 2c. Compute MAC over the test message: MAC_INIT, MAC_UPDATE, MAC_FINALIZE.
     const auto* msg = reinterpret_cast<const uint8_t*>(kTestMessage.data());
     const std::size_t msg_len = kTestMessage.size();
-
-    auto update_result = mac->UpdateMac(score::cpp::span<const uint8_t>{msg, msg_len});
-    ASSERT_TRUE(update_result.has_value()) << "UpdateMac failed";
-    std::cout << "[PASS] UpdateMac succeeded\n";
-
-    // 2d. Finalize and get the MAC tag.
     constexpr std::size_t kHmacSha256Size = 32U;
     std::vector<std::uint8_t> macBuffer(kHmacSha256Size);
-    common::RequestParameter macOutput = score::cpp::span<uint8_t>{macBuffer.data(), macBuffer.size()};
-    auto final_result = mac->FinalizeMac(macOutput, std::nullopt);
-    ASSERT_TRUE(final_result.has_value()) << "FinalizeMac failed";
+    auto final_result = ComputeStreamingMac(*mac,
+                                            score::cpp::span<const uint8_t>{msg, msg_len},
+                                            score::cpp::span<uint8_t>{macBuffer.data(), macBuffer.size()});
+    ASSERT_TRUE(final_result.has_value()) << "MAC_INIT, MAC_UPDATE or MAC_FINALIZE failed";
 
-    // Extract the size from response (new protocol: response contains uint64_t, data is in macBuffer)
-    const auto& response = final_result.value();
-    ASSERT_EQ(response.size(), 1U) << "Expected single response parameter";
-    const auto& param = response[0];
-    ASSERT_TRUE(std::holds_alternative<std::uint64_t>(param)) << "Expected uint64_t size in response";
-    const auto actual_size = static_cast<std::size_t>(std::get<std::uint64_t>(param));
+    const auto actual_size = TagLength(final_result.value());
     ASSERT_EQ(actual_size, kHmacSha256Size) << "Expected 32-byte HMAC-SHA256 tag";
-    std::cout << "[PASS] FinalizeMac succeeded. Tag (hex): " << hex(macBuffer.data(), actual_size) << "\n";
+    std::cout << "[PASS] MAC_FINALIZE succeeded. Tag (hex): " << hex(macBuffer.data(), actual_size) << "\n";
 
     // Cleanup.
     static_cast<void>(key_handler->Release());
@@ -301,25 +318,16 @@ TEST_F(MacDemoTest, Demo3_SlotDirectFileBackedKey)
     // 3c. MAC compute and finalize.
     auto mac = MakeMacHandler(key_handler.get());
 
-    // Initialize the MAC context with the bound key.
-    auto init_result = mac->InitMac(std::nullopt);
-    ASSERT_TRUE(init_result.has_value()) << "InitMac failed";
-
     const auto* msg = reinterpret_cast<const uint8_t*>(kTestMessage.data());
     const std::size_t msg_len = kTestMessage.size();
-    ASSERT_TRUE(mac->UpdateMac(score::cpp::span<const uint8_t>{msg, msg_len}).has_value()) << "UpdateMac failed";
-
     constexpr std::size_t kHmacSha256Size = 32U;
     std::vector<std::uint8_t> macBuffer(kHmacSha256Size);
-    common::RequestParameter macOutput = score::cpp::span<uint8_t>{macBuffer.data(), macBuffer.size()};
-    auto final_result = mac->FinalizeMac(macOutput, std::nullopt);
-    ASSERT_TRUE(final_result.has_value()) << "FinalizeMac failed";
+    auto final_result = ComputeStreamingMac(*mac,
+                                            score::cpp::span<const uint8_t>{msg, msg_len},
+                                            score::cpp::span<uint8_t>{macBuffer.data(), macBuffer.size()});
+    ASSERT_TRUE(final_result.has_value()) << "MAC_INIT, MAC_UPDATE or MAC_FINALIZE failed";
 
-    const auto& response = final_result.value();
-    ASSERT_EQ(response.size(), 1U) << "Expected single response parameter";
-    const auto& param = response[0];
-    ASSERT_TRUE(std::holds_alternative<std::uint64_t>(param)) << "Expected uint64_t size in response";
-    const auto actual_size = static_cast<std::size_t>(std::get<std::uint64_t>(param));
+    const auto actual_size = TagLength(final_result.value());
     ASSERT_EQ(actual_size, kHmacSha256Size) << "Expected 32-byte HMAC-SHA256 tag";
     std::cout << "[PASS] MAC computed for file-backed key. Tag (hex): " << hex(macBuffer.data(), actual_size) << "\n";
 

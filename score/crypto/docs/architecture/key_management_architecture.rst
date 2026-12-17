@@ -334,7 +334,7 @@ provider=SOFTWARE, key_node_id=key_ref_node_id)``:
           .provider_id     = 0,  // numeric ID assigned by ProviderManager
           .key_node_id     = key_ref_node_id,
           .bound_key_handler = key_binding_result.key_handler.get()
-                               // non-owning raw pointer, valid during init only
+                               // non-owning raw pointer, valid until the context is closed
       };
 
    Then calls ``MacHandlerImpl::InitializeContext(params)``.
@@ -352,10 +352,9 @@ provider=SOFTWARE, key_node_id=key_ref_node_id)``:
      verified.
    - Calls ``GetRawKeyBytes(key_len)`` to obtain a direct pointer to the
      heap-allocated key material.
-   - Stores ``init_params``; the actual ``EVP_MAC_init(m_ctx, key_bytes,
-     key_len, params)`` call (with ``OSSL_PARAM`` selecting the digest) is
-     deferred to ``InitMac()`` so the context can be re-initialized on
-     ``MAC_INIT`` without re-fetching the MAC object.
+   - Keeps the bound key pointer, reads the operation mode from the CTX_CREATE ``ContextMode``, and leaves the context ``IDLE``.
+   - ``InitMac()`` calls ``EVP_MAC_init(m_ctx, key_bytes, key_len, params)``, with ``OSSL_PARAM`` selecting the digest, on ``MAC_INIT``.
+     A later ``MAC_INIT`` re-initializes the context without fetching the MAC object again.
 
 At the end of ``CTX_CREATE`` the daemon returns ``context_node_id`` to the
 client.  The key material is ready to be consumed by ``EVP_MAC_init``;
@@ -366,26 +365,36 @@ Step 4 — Perform MAC operations
 
 .. code-block:: cpp
 
+   mac->Init();
    mac->Update(span_of_data);
    mac->Update(more_data);
    auto mac_tag = mac->Finalize().value();
 
-**Daemon side** — each ``Update`` becomes ``MAC_UPDATE``:
+**Daemon side** — ``Init`` becomes ``MAC_INIT``:
+
+1. ``MacExecutor::Execute`` accepts ``MAC_INIT`` in any state and calls ``OpenSslHmacHandler::InitMac()``.
+2. ``InitMac()`` calls ``EVP_MAC_init`` with the bound key, and the executor moves the stream from ``IDLE`` to ``STREAM_INITIALIZED``.
+3. A single-shot ``MAC_SS`` is rejected with ``kOperationInProgress`` from here until ``MAC_FINALIZE``, ``MAC_VERIFY`` or ``MAC_RESET``.
+
+Each ``Update`` becomes ``MAC_UPDATE``:
 
 1. ``MediatorImpl::ForwardSingleOperation`` looks up the ``ContextDataNode``
    by ``context_node_id`` → ``MacHandlerImpl::Execute(MAC_UPDATE, params)``.
-2. ``MacExecutor::Execute`` validates the stream transition
-   (``IDLE → STREAM_INITIALIZED`` on first update; ``STREAM_INITIALIZED → STREAM_ACTIVE``
-   on subsequent updates) and calls ``MacHandlerImpl::UpdateMac(dataToMac)``.
-3. The handler extracts raw bytes via ``ExtractBufferData`` then calls
-   ``EVP_MAC_update(m_ctx, data, len)`` to feed data into the running HMAC.
+2. ``MacExecutor::Execute`` moves the stream from ``STREAM_INITIALIZED`` to ``STREAM_ACTIVE`` on the first update and leaves ``STREAM_ACTIVE`` unchanged on later ones.
+   An update in ``IDLE`` is rejected with ``kInvalidStreamOperation``.
+   It then resolves ``param[0]`` to a byte span and calls ``OpenSslHmacHandler::UpdateMac(data)``.
+3. The handler calls ``EVP_MAC_update(m_ctx, data, len)`` to feed the chunk into the running HMAC.
 
 ``MAC_FINALIZE``:
 
-1. ``MacExecutor`` validates ``STREAM_INITIALIZED/ACTIVE → IDLE`` transition.
-2. ``OpenSslHmacHandler::FinalizeMac`` → ``EVP_MAC_final(m_ctx, output,
+1. ``MacExecutor`` validates ``STREAM_INITIALIZED/ACTIVE → IDLE`` transition,
+   resolves the tag buffer and rejects one smaller than ``GetMacSize()``.
+   ``MAC_FINALIZE`` takes only the tag buffer, and message data arrives only through ``MAC_UPDATE``.
+   A verify-mode context rejects ``MAC_FINALIZE`` with ``kInvalidOperation``.
+2. ``OpenSslHmacHandler::FinalizeMac(tag)`` → ``EVP_MAC_final(m_ctx, output,
    &hmac_len, buf_len)`` writes the 32-byte HMAC-SHA256 tag into the
-   client-provided shared-memory buffer.
+   client-provided shared-memory buffer and returns its length.
+3. ``MacExecutor`` returns that length to the client as ``param[0]``.
 
 Step 5 — Release resources
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

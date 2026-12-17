@@ -363,7 +363,7 @@ package "Provider Handler" <<Rectangle>> #FCE4EC {
         + provider_id : ProviderId
         + key_node_id : uint64_t
         + bound_key_handler : const IKeyHandler*
-        .. non-owning; valid for InitializeContext() only ..
+        .. non-owning; valid until the context is closed ..
         + context_creation_params : RequestParameters
         .. full CTX_CREATE wire params [0..N]; handlers read ..
         .. MAC-specific fields (e.g. operation_mode at [4]) here ..
@@ -372,28 +372,38 @@ package "Provider Handler" <<Rectangle>> #FCE4EC {
     abstract class MacHandler {
         # m_algorithm : AlgorithmDescriptor
         # m_state : StreamOperationState
+        # m_operation_mode : OperationMode
+        .. read from the CTX_CREATE ContextMode, kept across Reset() ..
         --
         + GetMacSize() : size_t
-        + InitMac(initialDataOrIV) : Expected<monostate>
-        + UpdateMac(request) : Expected<monostate>
-        + FinalizeMac(output, finalData) : Expected<ResponseParameters>
-        + VerifyMac(expectedTag) : Expected<bool>
+        + GetOperationMode() : OperationMode
+        + InitMac(optional<iv>) : Expected<monostate>
+        + UpdateMac(data) : Expected<monostate>
+        + FinalizeMac(tag) : Expected<size_t>
+        + VerifyMac(expected_tag) : Expected<bool>
+        + SingleShotMac(data, tag) : Expected<size_t>
+        + SingleShotVerifyMac(data, expected_tag) : Expected<bool>
     }
 
     class OpenSslHmacHandler <<OpenSSL>> {
         - m_mac : EVP_MAC*
         - m_ctx : EVP_MAC_CTX*
         - m_output_buffer : vector<uint8_t>
-        - m_init_params : InitializationParams
+        - m_bound_key : const IKeyHandler*
+        - m_provider_id : ProviderId
         --
         + InitializeContext(params) : Expected<monostate>
         .. downcasts bound_key_handler → OpenSslKeyHandler ..
-        .. calls GetRawKeyBytes() + EVP_MAC_init ..
+        .. checks GetRawKeyBytes(), leaves the context IDLE ..
+        + Reset() : Expected<monostate>
+        .. rebuilds the init params from m_bound_key + m_provider_id ..
         + Execute(opId, request) : Expected<ResponseParameters>
-        + UpdateMac(request) : Expected<monostate>
-        + FinalizeMac(output, finalData) : Expected<ResponseParameters>
-        + VerifyMac(expectedTag) : Expected<bool>
-        + InitMac(initialDataOrIV) : Expected<monostate>
+        + UpdateMac(data) : Expected<monostate>
+        + FinalizeMac(tag) : Expected<size_t>
+        + VerifyMac(expected_tag) : Expected<bool>
+        + SingleShotMac(data, tag) : Expected<size_t>
+        + SingleShotVerifyMac(data, expected_tag) : Expected<bool>
+        + InitMac(optional<iv>) : Expected<monostate>
         + {static} IsAlgorithmSupported(const AlgorithmDescriptor&) : bool
     }
 }
@@ -421,17 +431,17 @@ package "Key Mgmt Executor" <<Rectangle>> #FFF8E7 {
     }
 
     class Pkcs11MacExecutor {
-        - m_module : const Pkcs11Module&
-        - m_functionList : const CK_FUNCTION_LIST*
+        - m_functionList : CK_FUNCTION_LIST*
         --
         + Execute(ctx, action, request, currentState, nextState) : Expected<ResponseParameters>
-        + Abort(session, operation_mode)
+        + Abort(session, operation_mode) : Expected<monostate>
+        - EndFailedOperation(ctx, currentState) : StreamOperationState
+        .. IDLE when Abort() succeeds, otherwise currentState ..
         - HandleInit(ctx, use_verify, currentState, nextState)
         - HandleUpdate(ctx, use_verify, currentState, nextState, request)
         - HandleFinal(ctx, currentState, nextState, request)
         - HandleVerify(ctx, use_verify, currentState, nextState, request)
-        - EnsureInitialized(session, mechanism, key_object, use_verify, currentState)
-        .. calls C_SignInit/C_VerifyInit only when STREAM_INITIALIZED ..
+        .. HandleInit calls C_SignInit/C_VerifyInit ..
         - ExecuteSignInit / ExecuteSignUpdate / ExecuteSignFinal
         - ExecuteVerifyInit / ExecuteVerifyUpdate / ExecuteVerifyFinal
         - ExecuteSignSingleShot / ExecuteVerifySingleShot / ExecuteSignVerify

@@ -16,9 +16,11 @@
 
 #include "score/crypto/src/common/types.hpp"
 #include "score/crypto/src/daemon/common/algorithm_catalog.hpp"
+#include "score/crypto/src/daemon/common/context/handler_init_params.hpp"
 #include "score/crypto/src/daemon/common/context/i_handler.hpp"
 #include "score/crypto/src/daemon/common/daemon_error.hpp"
 #include "score/crypto/src/daemon/common/types.hpp"
+#include "score/crypto/types/common.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -87,6 +89,12 @@ class ScoreMacHandler : public score::crypto::daemon::common::Handler
         return m_algorithm;
     }
 
+    /// @brief Whether the context generates tags or verifies them, fixed by the CTX_CREATE ContextMode.
+    [[nodiscard]] score::crypto::OperationMode GetOperationMode() const noexcept
+    {
+        return m_operation_mode;
+    }
+
     // -----------------------------------------------------------------------
     // Typed MAC operations — override in concrete provider handlers
     // -----------------------------------------------------------------------
@@ -94,26 +102,47 @@ class ScoreMacHandler : public score::crypto::daemon::common::Handler
     /// @brief Get the MAC tag size for the current algorithm.
     [[nodiscard]] virtual std::size_t GetMacSize() const noexcept;
 
-    /// @brief Initialize the MAC stream context with the cached key.
+    /// @brief Initialize the MAC stream context with the bound key.
+    /// @param iv Absent for MAC algorithms that take no IV.
     [[nodiscard]] virtual Expected<std::monostate, common::DaemonErrorCode> InitMac(
-        const std::optional<common::RequestParameter> initialDataOrIV);
+        std::optional<score::cpp::span<const std::uint8_t>> iv);
 
-    /// @brief Add data to the active MAC stream.
+    /// @brief Add a data chunk to the active MAC stream.
     [[nodiscard]] virtual Expected<std::monostate, common::DaemonErrorCode> UpdateMac(
-        const common::RequestParameter& dataToMac);
+        score::cpp::span<const std::uint8_t> data);
 
-    /// @brief Finalize the MAC and produce the tag.
-    [[nodiscard]] virtual Expected<common::ResponseParameters, common::DaemonErrorCode> FinalizeMac(
-        std::optional<common::RequestParameter> macOutput,
-        const std::optional<common::RequestParameter> finalDataToMac);
+    /// @brief Finish the stream and write the tag into the caller's buffer.
+    /// @return Bytes written.
+    [[nodiscard]] virtual Expected<std::size_t, common::DaemonErrorCode> FinalizeMac(
+        score::cpp::span<std::uint8_t> tag);
 
-    /// @brief Verify a MAC tag using constant-time comparison.
+    /// @brief Finish the stream and compare its tag with @p expected_tag in constant time.
+    /// @return false on a mismatch, which is not an error.
     [[nodiscard]] virtual Expected<bool, common::DaemonErrorCode> VerifyMac(
-        const common::RequestParameter& expectedTag);
+        score::cpp::span<const std::uint8_t> expected_tag);
+
+    /// @brief Compute the tag over @p data in one call, without a streaming sequence.
+    /// @return Bytes written.
+    [[nodiscard]] virtual Expected<std::size_t, common::DaemonErrorCode> SingleShotMac(
+        score::cpp::span<const std::uint8_t> data,
+        score::cpp::span<std::uint8_t> tag);
+
+    /// @brief Compute the tag over @p data in one call and compare it with @p expected_tag in constant time.
+    /// @return false on a mismatch, which is not an error.
+    [[nodiscard]] virtual Expected<bool, common::DaemonErrorCode> SingleShotVerifyMac(
+        score::cpp::span<const std::uint8_t> data,
+        score::cpp::span<const std::uint8_t> expected_tag);
 
   protected:
+    /// @brief Reads the operation mode from the CTX_CREATE ContextMode.
+    ///
+    /// Leaves the mode untouched when the slot is absent or holds a cipher direction, so a Reset() that passes no
+    /// CTX_CREATE parameters keeps it.
+    void ExtractOperationMode(const score::crypto::daemon::common::InitializationParams& init_params) noexcept;
+
     AlgorithmDescriptor m_algorithm;
     common::StreamOperationState m_state{common::StreamOperationState::IDLE};
+    score::crypto::OperationMode m_operation_mode{score::crypto::OperationMode::kGenerate};
 
   private:
     std::unique_ptr<MacExecutor> m_executor;

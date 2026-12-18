@@ -251,7 +251,7 @@ bazel_dep(name = "score_platform", version = "0.8.0")
 bazel_dep(name = "score_baselibs", version = "0.2.19")
 
 # score communication
-bazel_dep(name = "score_communication", version = "0.6.0")
+bazel_dep(name = "score_communication", version = "0.8.0")
 
 # score logging
 bazel_dep(name = "score_logging", version = "0.2.8")
